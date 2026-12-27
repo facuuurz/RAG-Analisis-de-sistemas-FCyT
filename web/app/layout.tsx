@@ -22,6 +22,9 @@ export const viewport: Viewport = { themeColor: "#001a2f", width: "device-width"
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="es-AR">
+      <head>
+        <link rel="preload" as="image" href="/mapa/portada.webp" fetchPriority="high" />
+      </head>
       <body>{children}</body>
     </html>
   );

@@ -33,7 +33,7 @@ h2:focus-visible { outline: none; }
 .mapa .lienzo { cursor: grab; }
 .mapa .lienzo:active { cursor: grabbing; }
 
-.plano { background: url(/delta.jpg) 60% 50% / cover; }
+.app { background: url(/mapa/portada.webp) 60% 50% / cover; }
 .plano .referencias { display: none !important; }
 
 .velo { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.8s; }
@@ -45,7 +45,8 @@ h2:focus-visible { outline: none; }
 }
 
 .etiquetas { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.etiquetas > div { position: absolute; left: 0; top: 0; width: 0; height: 0; opacity: 0; will-change: transform; }
+.sin-etiquetas .etiquetas { visibility: hidden; }
+.etiquetas > div { position: absolute; left: 0; top: 0; width: 0; height: 0; opacity: 0; }
 .etiqueta button {
   position: absolute; left: 0; top: 0; width: 132px; transform: translate(-50%, calc(var(--r, 10px) * -1 - 6px));
   padding-top: calc(var(--r, 10px) * 2 + 7px); pointer-events: auto; text-align: center; text-wrap: balance;

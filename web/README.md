@@ -26,3 +26,4 @@ npm run dev
 3. `app/api/preguntar` arma el prompt con los 8 mejores fragmentos y transmite la respuesta de Gemini con citas a la página del PDF.
 4. `lib/plan.ts` tiene las 35 materias con sus correlatividades (Res. CS N° 397-10). Si cambia el plan, se edita ahí.
 5. `lib/escena.ts` dibuja el mapa con three.js.
+6. La piedra y los ríos de oro son imágenes ya dibujadas (`public/mapa`). Si cambian las materias o sus correlatividades, se vuelven a generar con `python herramientas/hornear.py`.

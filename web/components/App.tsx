@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Delta as Escena } from "@/lib/escena";
+import type { Mapa as Escena } from "@/lib/escena";
 import { AREAS, HORAS_TOTALES, MATERIAS, habilita, materiasEn, porCodigo, puedeCursar, puedeRendir, rioAbajo, rioArriba, type Area, type Avance, type Estado, type Materia } from "@/lib/plan";
 import documentos from "@/lib/generado/documentos.json";
 import contenidos from "@/lib/generado/contenidos.json";
@@ -51,20 +51,26 @@ export default function App() {
   // ── Mapa ──
   useEffect(() => {
     let vivo = true;
-    import("@/lib/escena")
-      .then(({ Delta }) => {
+    const arrancar = async () => {
+      try {
+        const { Mapa } = await import("@/lib/escena");
         if (!vivo || !lienzo.current) return;
-        const e = new Delta(lienzo.current);
+        const e = await Mapa.crear(lienzo.current);
+        if (!vivo) return e.destruir();
         escena.current = e;
         document.querySelectorAll<HTMLElement>("[data-codigo]").forEach((el) => e.registrar(Number(el.dataset.codigo), el));
         setLista(true);
-      })
-      .catch((err) => {
+      } catch (err) {
         console.error(err);
         if (vivo) setSinMapa(true);
-      });
+      }
+    };
+    // Primero la página se puede leer y usar; el mapa llega después sobre su propia foto.
+    const espera = "requestIdleCallback" in window ? requestIdleCallback(arrancar, { timeout: 1200 }) : setTimeout(arrancar, 200);
     return () => {
       vivo = false;
+      if ("cancelIdleCallback" in window) cancelIdleCallback(espera as number);
+      else clearTimeout(espera as number);
       escena.current?.destruir();
       escena.current = null;
     };
@@ -231,7 +237,7 @@ export default function App() {
     <div className={`app ${vista} ${panel ? "con-panel" : ""} ${sinMapa ? "plano" : ""}`}>
       <canvas ref={lienzo} className={lista ? "lienzo lista" : "lienzo"} aria-hidden="true" />
 
-      <div className="etiquetas" role="group" aria-label="Materias en el mapa">
+      <div className="etiquetas" role="group" inert={vista !== "mapa"} aria-label="Materias en el mapa">
         {ANIOS.map((a, i) => (
           <div key={a} className="cartel" data-codigo={i + 1} aria-hidden="true">
             <span>{a}</span>

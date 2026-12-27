@@ -1,99 +1,56 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { AREAS, MATERIAS, porCodigo, type Avance } from "./plan";
+import { ALTO, ANCHO, X0, X1, Z0, Z1, suave, trazarCauces } from "./cauces";
 
 // El plan como un delta tallado en lapislázuli, con los ríos en oro. Cada
 // correlatividad es un cauce que corre de una materia a la que habilita.
+//
+// La piedra es una imagen ya dibujada (ver herramientas/hornear.py). Acá solo
+// se mueven la cámara, las materias y la corriente, y se dibuja lo justo.
 
-const X0 = -95, X1 = 115, Z0 = -82, Z1 = 82;
-const ANCHO = X1 - X0, ALTO = Z1 - Z0;
-const COSTA = 84;
-
-type Cauce = { de: number; a: number; soloRendir: boolean; puntos: THREE.Vector2[]; ancho: number };
 export type Foco = { sel: number | null; arriba: Set<number>; abajo: Set<number>; citadas: Set<number> };
 export type Vista = "inicio" | "mapa";
 
-const azar = (n: number) => {
-  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-  return s - Math.floor(s);
-};
-const suave = (a: number, b: number, k: number) => a + (b - a) * k;
+const N = MATERIAS.length;
+const PUESTO = new Map(MATERIAS.map((m, i) => [m.codigo, i]));
+const RADIO = MATERIAS.map((m) => (m.codigo === 533 ? 1.35 : 0.78) + (m.horas / 160) * 0.62);
 
-function serpentear(ax: number, ay: number, bx: number, by: number, semilla: number, amp: number, n = 56) {
-  const pts: THREE.Vector2[] = [];
-  const tiron = (bx - ax) * 0.46;
-  const f1 = 2 + Math.floor(azar(semilla) * 2), f2 = 5 + Math.floor(azar(semilla + 9) * 3);
-  const s1 = azar(semilla + 3) > 0.5 ? 1 : -1, fase = azar(semilla + 5) * 6.28;
-  for (let i = 0; i <= n; i++) {
-    const t = i / n, u = 1 - t;
-    const x = u * u * u * ax + 3 * u * u * t * (ax + tiron) + 3 * u * t * t * (bx - tiron) + t * t * t * bx;
-    const y = u * u * u * ay + 3 * u * u * t * ay + 3 * u * t * t * by + t * t * t * by;
-    const env = Math.sin(Math.PI * t);
-    const m = env * amp * (s1 * Math.sin(t * Math.PI * f1 * 2) + 0.22 * Math.sin(t * Math.PI * f2 + fase));
-    const dx = bx - ax, dy = by - ay, l = Math.hypot(dx, dy) || 1;
-    pts.push(new THREE.Vector2(x - (dy / l) * m, y + (dx / l) * m));
-  }
-  return pts;
+// Escalones de calidad: cuántos píxeles se dibujan por cada píxel de pantalla.
+const NIVELES = [1.5, 1, 0.75, 0.55];
+const NIVEL_GUARDADO = "mapa.nivel";
+
+async function cargarPiedra(lado: 2048 | 4096) {
+  const r = await fetch(`/mapa/piedra-${lado}.webp`);
+  if (!r.ok) throw new Error(`No se pudo bajar la piedra: ${r.status}`);
+  // createImageBitmap descomprime fuera del hilo principal.
+  const t = new THREE.Texture(await createImageBitmap(await r.blob()));
+  t.flipY = false;
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.needsUpdate = true;
+  return t;
 }
 
-function trazarCauces(): Cauce[] {
-  const c: Cauce[] = [];
-  for (const m of MATERIAS) {
-    for (const de of new Set([...m.cursar, ...(m.codigo === 533 ? m.rendir : [])])) {
-      const o = porCodigo.get(de)!;
-      c.push({
-        de,
-        a: m.codigo,
-        soloRendir: !m.cursar.includes(de),
-        puntos: serpentear(o.x, o.y, m.x, m.y, de * 7 + m.codigo, 0.75),
-        ancho: 0.2 + (o.horas / 160) * 0.38,
-      });
-    }
-  }
-  return c;
-}
-
-const RUIDO = /* glsl */ `
-  float h21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
-  float vn(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*f*(f*(f*6.-15.)+10.);
-    return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }
-  float fbm(vec2 p){ float a=.5,s=0.; mat2 r=mat2(.8,.6,-.6,.8); for(int i=0;i<6;i++){ s+=a*vn(p); p=r*p*2.03+7.1; a*=.5; } return s; }
-`;
-
-// Un estudio de joyería: cúpula oscura abajo, clara arriba, y una sola ventana de luz.
-function estudio() {
-  const e = new THREE.Scene();
-  const cupula = new THREE.Mesh(
-    new THREE.SphereGeometry(50, 32, 24),
-    new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      vertexShader: `varying vec3 vP; void main(){ vP=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
-      fragmentShader: `varying vec3 vP; void main(){ float h=vP.y*.5+.5;
-        vec3 c=mix(vec3(.02,.07,.12),vec3(.62,.67,.72),smoothstep(.35,1.,h));
-        float v=smoothstep(.90,.95,dot(vP,normalize(vec3(-.5,.8,-.35))));
-        gl_FragColor=vec4(c+v*5.,1.); }`,
-    }),
-  );
-  e.add(cupula);
-  return e;
-}
-
-export class Delta {
+export class Mapa {
   private renderer: THREE.WebGLRenderer;
   private escena = new THREE.Scene();
   private camara = new THREE.PerspectiveCamera(32, 1, 1, 900);
   private cauces = trazarCauces();
   private tierra!: THREE.ShaderMaterial;
   private agua!: THREE.ShaderMaterial;
-  private gemas = new Map<number, { malla: THREE.Mesh; mat: THREE.MeshPhysicalMaterial; aro: THREE.ShaderMaterial; brillo: number; r: number }>();
+  private gemas!: { estado: THREE.InstancedBufferAttribute; marcas: THREE.InstancedBufferAttribute; tiempo: THREE.IUniform<number> };
+  private brillo = new Float32Array(N).fill(1);
   private etiquetas = new Map<number, HTMLElement>();
-  private luz: number[];
-  private luzMeta: number[];
-  private tono: number[];
-  private rig = { x: -8, z: 4, d: 260, pitch: 0.2, yaw: -0.5, corrX: 0, corrY: 0 };
+  private luz: number[] = this.cauces.map(() => 0);
+  private luzMeta: number[] = this.cauces.map(() => 0);
+  private tono: number[] = this.cauces.map(() => 0);
+  private rig = { x: 6, z: 1, d: 92, pitch: 0.98, yaw: -0.5, corrX: 0, corrY: 0 };
   private meta = { ...this.rig };
-  private nubes = 1;
   private penumbra = 0;
+  private penumbraMeta = 0;
+  private vivos = new Set<number>();
+  private conMarcas = false;
   private vista: Vista = "inicio";
   private margen = { derecha: 0, abajo: 0, arriba: 0 };
   private foco: Foco = { sel: null, arriba: new Set(), abajo: new Set(), citadas: new Set() };
@@ -101,211 +58,82 @@ export class Delta {
   private h = 1;
   private cuadro = 0;
   private antes = 0;
+  private ultimo = 0;
   private t = 0;
-  private lentos = 0;
-  private quieto = matchMedia("(prefers-reduced-motion: reduce)");
+  private nivel = 0;
+  private ritmo = 16;
+  private muestras = 0;
+  private fijo = false; // el equipo no da para animar: se dibuja solo cuando algo cambia
+  private pendiente = true;
+  private despierto = 0;
+  private fina = false;
+  private menosMovimiento = matchMedia("(prefers-reduced-motion: reduce)");
+  private arrastrando = false;
   private libre = false; // la persona movió el mapa a mano
-  private horneado!: THREE.WebGLRenderTarget;
+  private muerto = false;
   private limpiar: (() => void)[] = [];
   private v = new THREE.Vector3();
 
-  constructor(private lienzo: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas: lienzo, antialias: true, powerPreference: "high-performance" });
+  /** Prepara todo sin trabar la página y recién ahí empieza a dibujar. */
+  static async crear(lienzo: HTMLCanvasElement) {
+    const piedra = cargarPiedra(2048);
+    const m = new Mapa(lienzo);
+    try {
+      m.tierra.uniforms.uB.value = await piedra;
+      await m.renderer.compileAsync(m.escena, m.camara);
+    } catch (e) {
+      m.destruir();
+      throw e;
+    }
+    m.renderer.initTexture(m.tierra.uniforms.uB.value);
+    m.apuntar(true);
+    m.asentar();
+    m.dibujar();
+    m.cuadro = requestAnimationFrame(m.ciclo);
+    return m;
+  }
+
+  private constructor(private lienzo: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas: lienzo, antialias: devicePixelRatio < 1.5, powerPreference: "high-performance", stencil: false });
     this.renderer.setClearColor(0x001a2f, 1);
-    this.luz = this.cauces.map(() => 0);
-    this.luzMeta = this.cauces.map(() => 0);
-    this.tono = this.cauces.map(() => 0);
-
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.escena.environment = pmrem.fromScene(estudio(), 0.02).texture;
-    pmrem.dispose();
-    const sol = new THREE.DirectionalLight(0xfff4e2, 1.7);
-    sol.position.set(-60, 90, -40);
-    this.escena.add(sol);
-
-    this.hornear();
+    this.elegirNivel();
+    this.crearTierra();
     this.crearAgua();
     this.crearGemas();
     this.escuchar();
     this.medir();
-    this.apuntar(true);
-    if (this.quieto.matches) this.asentar();
-    else this.rig = { ...this.meta, d: this.meta.d * 2.6, pitch: 0.12, yaw: this.meta.yaw - 0.5 };
-    this.ciclo = this.ciclo.bind(this);
-    this.cuadro = requestAnimationFrame(this.ciclo);
   }
 
-  // ── Terreno ──────────────────────────────────────────────────────────
-
-  private mascara(tam: number) {
-    const c = document.createElement("canvas");
-    c.width = tam;
-    c.height = Math.round((tam * ALTO) / ANCHO);
-    const g = c.getContext("2d")!;
-    const k = tam / ANCHO;
-    g.fillStyle = "#000";
-    g.fillRect(0, 0, c.width, c.height);
-    g.globalCompositeOperation = "lighten";
-    g.lineCap = g.lineJoin = "round";
-    const ALCANCE = 3.6;
-    // Cada trazo se repite de ancho a fino: el gris queda como la distancia a la orilla.
-    const trazar = (pts: THREE.Vector2[], ancho: number, pasos = 14, ancho2 = ancho) => {
-      for (let i = 0; i <= pasos; i++) {
-        const v = i / pasos;
-        const fuera = (0.5 - v) * 2 * ALCANCE;
-        const gris = Math.round(v * 255);
-        g.strokeStyle = `rgb(${gris},${gris},${gris})`;
-        if (ancho === ancho2) {
-          const w = v <= 0.5 ? ancho + fuera * 2 : ancho * (1 - (v - 0.5) * 2);
-          if (w <= 0.02) continue;
-          g.lineWidth = w * k;
-          g.beginPath();
-          pts.forEach((p, j) => (j ? g.lineTo((p.x - X0) * k, (p.y - Z0) * k) : g.moveTo((p.x - X0) * k, (p.y - Z0) * k)));
-          g.stroke();
-        } else {
-          for (let j = 1; j < pts.length; j++) {
-            const a = suave(ancho, ancho2, j / pts.length);
-            const w = v <= 0.5 ? a + fuera * 2 : a * (1 - (v - 0.5) * 2);
-            if (w <= 0.02) continue;
-            g.lineWidth = w * k;
-            g.beginPath();
-            g.moveTo((pts[j - 1].x - X0) * k, (pts[j - 1].y - Z0) * k);
-            g.lineTo((pts[j].x - X0) * k, (pts[j].y - Z0) * k);
-            g.stroke();
-          }
-        }
+  private elegirNivel() {
+    const gl = this.renderer.getContext();
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    const placa = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+    // Sin aceleración gráfica todo lo dibuja el procesador: se va directo a lo más liviano.
+    if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(placa)) {
+      this.nivel = 2;
+      this.fijo = true;
+      return;
+    }
+    try {
+      const n = Number(sessionStorage.getItem(NIVEL_GUARDADO));
+      if (n > 0 && n <= NIVELES.length) {
+        this.nivel = Math.min(n, NIVELES.length - 1);
+        this.fijo = n === NIVELES.length;
       }
-    };
-    for (const e of this.cauces) trazar(e.puntos, e.ancho);
-    // Nacientes: de primer año hacia el borde izquierdo.
-    for (const m of MATERIAS.filter((x) => x.anio === 1)) {
-      trazar(serpentear(X0 - 4, m.y * 1.25 + (azar(m.codigo) - 0.5) * 9, m.x, m.y, m.codigo * 3, 1.6), 0.15, 12, 0.75);
-      trazar(serpentear(X0 - 4, m.y * 1.1 - 6 + azar(m.codigo + 1) * 14, m.x - 14, m.y + 1.5, m.codigo * 5, 1.4), 0.1, 10, 0.4);
-    }
-    // Desembocadura.
-    const t = porCodigo.get(533)!;
-    for (let i = 0; i < 9; i++) {
-      const y = (i - 4) * 9.5 + (azar(i + 70) - 0.5) * 5;
-      trazar(serpentear(t.x, t.y, COSTA + 4, y, i * 31 + 5, 1.1), i === 4 ? 2.2 : 0.8, 14, i === 4 ? 6 : 2.4);
-    }
-    // Riachos ciegos: lo que hace que un delta parezca un delta.
-    for (let i = 0; i < 120; i++) {
-      const e = this.cauces[Math.floor(azar(i + 500) * this.cauces.length)];
-      const p = e.puntos[6 + Math.floor(azar(i + 900) * 44)];
-      const pts = [p.clone()];
-      let ang = azar(i + 1300) * 6.28;
-      const largo = 6 + azar(i + 1700) * 16;
-      for (let j = 0; j < largo; j++) {
-        ang += (azar(i * 53 + j) - 0.5) * 0.8;
-        const u = pts[pts.length - 1];
-        pts.push(new THREE.Vector2(u.x + Math.cos(ang) * 0.55, u.y + Math.sin(ang) * 0.55));
-      }
-      trazar(pts, 0.24, 14, 0.05);
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.flipY = false;
-    tex.minFilter = THREE.LinearFilter;
-    tex.generateMipmaps = false;
-    return tex;
+    } catch {}
   }
 
-  private hornear() {
-    const chico = Math.min(innerWidth, innerHeight) < 600;
-    const tam = Math.min(this.renderer.capabilities.maxTextureSize, chico ? 3072 : 4096);
-    const mascara = this.mascara(tam);
-    const alto = Math.round((tam * ALTO) / ANCHO);
-    this.horneado = new THREE.WebGLRenderTarget(tam, alto, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, depthBuffer: false });
-    this.horneado.texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    const mat = new THREE.ShaderMaterial({
-      uniforms: { uM: { value: mascara }, uT: { value: new THREE.Vector2(ANCHO, ALTO) }, uPx: { value: new THREE.Vector2(1 / tam, 1 / alto) } },
-      vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.,1.); }`,
-      fragmentShader: /* glsl */ `
-        precision highp float; varying vec2 vUv; uniform sampler2D uM; uniform vec2 uT,uPx; ${RUIDO}
-        // Distancia al núcleo más cercano: de ahí salen los anillos de la piedra.
-        float nucleos(vec2 p){ vec2 i=floor(p),f=fract(p); float r=0.;
-          for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ vec2 g=vec2(x,y); vec2 o=vec2(h21(i+g),h21(i+g+17.3)); float d=length(g+o-f); r+=exp(-7.*d); }
-          return -log(r)/7.; }
-        float campo(vec2 w){ vec2 q=vec2(fbm(w*.05),fbm(w*.05+31.7))-.5; return nucleos(w*.052+q*1.5)+(fbm(w*.13+q*2.)-.5)*.22; }
-        float orilla(vec2 uv){ return texture2D(uM,uv).r; }
-        void main(){
-          vec2 w=vUv*uT;
-          vec2 tiembla=(vec2(fbm(w*.6),fbm(w*.6+40.))-.5)*.3;
-          vec2 uv=(w+tiembla)/uT;
-          float m=orilla(uv);
-          vec2 e=vec2(.07,0.)/uT.x, ey=vec2(0.,.07)/uT.y;
-          vec2 g=vec2(orilla(uv+e.xy)-orilla(uv-e.xy),orilla(uv+ey)-orilla(uv-ey));
-          float costa=${(COSTA - X0).toFixed(1)}+(fbm(vec2(w.y*.035,3.))-.5)*20.+(fbm(vec2(w.y*.3,8.))-.5)*4.;
-          float mar=smoothstep(-3.6,3.6,w.x-costa);
-          float agua=max(m,mar);
-          // Piedra azul: anillos finos y anchos que se aprietan contra la orilla
-          float t=campo(w)*1.15-smoothstep(.02,.5,agua)*.1;
-          float ancha=.5+.5*sin(t*30.+fbm(w*.09)*5.), media=.5+.5*sin(t*83.+1.3), fina=.5+.5*sin(t*230.);
-          float v=ancha*.52+media*.33+fina*.15;
-          vec3 c=mix(vec3(.0,.075,.15),vec3(.0,.17,.31),smoothstep(.12,.42,v));
-          c=mix(c,vec3(.0,.31,.52),smoothstep(.42,.68,v));
-          c=mix(c,vec3(.10,.55,.83),smoothstep(.72,.98,v)*.72);
-          float veta=fbm(w*vec2(.5,.9)+t*4.);
-          c*=.72+veta*.56; c*=.94+.12*vn(w*8.);
-          c=mix(c,vec3(.0,.06,.13),smoothstep(.62,.9,fbm(w*.034+3.))*.5);
-          // Pirita: el polvo dorado que trae el lapislázuli
-          float p1=smoothstep(.80,.9,vn(w*6.5))*smoothstep(.5,.68,fbm(w*.16+11.));
-          c=mix(c,vec3(.95,.74,.36),p1*.75);
-          // Sombra del engaste
-          float dentro=smoothstep(.488,.508,agua);
-          c*=1.-smoothstep(.34,.49,agua)*.6*(1.-dentro);
-          // Oro pulido: el borde toma luz según hacia dónde mira
-          vec2 dir=normalize(g+1e-5); float bisel=(1.-smoothstep(.5,.74,m))*step(.001,length(g));
-          float luz=dot(dir,normalize(vec2(-.55,-.83)));
-          float pulido=vn(w*.42+fbm(w*.3)*1.5);
-          vec3 oro=mix(vec3(.80,.53,.19),vec3(.98,.77,.38),smoothstep(.2,.8,pulido))*(.95+.1*vn(w*7.));
-          oro+=(-luz)*bisel*vec3(.42,.38,.3);
-          oro=mix(oro,vec3(1.,.93,.72),smoothstep(.72,.95,pulido)*.5);
-          // El mar recibe el oro en plumas y se va a lo hondo
-          float lejos=smoothstep(-2.,15.,w.x-costa);
-          float pluma=fbm(vec2(w.x*.05-fbm(w*.09)*1.8,w.y*.11+fbm(w*.06+4.)*2.2));
-          vec3 oceano=mix(vec3(.90,.68,.32),vec3(.0,.10,.22),smoothstep(.18,.62,lejos*.95+(pluma-.5)*.9));
-          c=mix(c,mix(oro,oceano,mar),dentro);
-          gl_FragColor=vec4(clamp(c,0.,1.),dentro);
-        }`,
-      depthTest: false,
-    });
-    const cuadro = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
-    const e = new THREE.Scene();
-    e.add(cuadro);
-    this.renderer.setRenderTarget(this.horneado);
-    this.renderer.render(e, new THREE.Camera());
-    this.renderer.setRenderTarget(null);
-    mascara.dispose();
-    mat.dispose();
-    cuadro.geometry.dispose();
-
+  private crearTierra() {
     this.tierra = new THREE.ShaderMaterial({
-      uniforms: { uB: { value: this.horneado.texture }, uT: { value: 0 }, uNube: { value: 1 }, uPen: { value: 0 }, uD: { value: 200 } },
-      vertexShader: /* glsl */ `varying vec2 vW; varying float vZ;
-        void main(){ vec4 p=modelMatrix*vec4(position,1.); vW=p.xz; vec4 m=viewMatrix*p; vZ=-m.z; gl_Position=projectionMatrix*m; }`,
-      fragmentShader: /* glsl */ `
-        precision highp float; varying vec2 vW; varying float vZ; uniform sampler2D uB; uniform float uT,uNube,uPen,uD; ${RUIDO}
+      depthWrite: false,
+      uniforms: { uB: { value: null }, uPen: { value: 0 } },
+      vertexShader: /* glsl */ `varying vec2 vUv2; void main(){ vec4 p=modelMatrix*vec4(position,1.); vUv2=(p.xz-vec2(${X0}.,${Z0}.))/vec2(${ANCHO}.,${ALTO}.); gl_Position=projectionMatrix*viewMatrix*p; }`,
+      fragmentShader: /* glsl */ `varying vec2 vUv2; uniform sampler2D uB; uniform float uPen;
         void main(){
-          vec2 uv=(vW-vec2(${X0}.,${Z0}.))/vec2(${ANCHO}.,${ALTO}.);
-          vec4 b=texture2D(uB,clamp(uv,.001,.999)); vec3 c=b.rgb;
-          float cerca=1.-smoothstep(60.,170.,uD);
-          c*=1.+(vn(vW*14.)-.5)*.22*cerca*(1.-b.a);
-          float ola=vn(vW*vec2(1.6,2.6)-vec2(uT*.9,0.))*vn(vW*vec2(2.7,1.9)-vec2(uT*1.4,uT*.2));
-          c+=b.a*vec3(1.,.9,.66)*smoothstep(.2,.75,ola)*.3;
-          // Fuera del foco, el terreno se apaga
-          float l=dot(c,vec3(.3,.5,.2));
-          c=mix(c,mix(vec3(l),c,.7)*vec3(.40,.44,.48),uPen);
-          // Bordes de la escena
-          vec2 q=abs(uv-.5)*2.; float fin=max(smoothstep(.86,1.,q.x),smoothstep(.84,1.,q.y));
-          c=mix(c,vec3(.0,.10,.185),fin);
-          if(uNube>.004){
-            vec2 p=vW*.022+vec2(uT*.012,0.);
-            float s=fbm(p+fbm(p*2.+5.)*.7), so=fbm(p+vec2(.09,.07)+fbm(p*2.+5.)*.7);
-            float corte=mix(.64,.34,uNube);
-            c*=1.-smoothstep(corte,corte+.24,so)*.42*min(1.,uNube*2.);
-            c=mix(c,vec3(.97,.985,1.),smoothstep(corte+.04,corte+.34,s)*min(1.,uNube*1.9)*.93);
-          }
-          gl_FragColor=vec4(c,1.);
+          vec3 c=texture2D(uB,clamp(vUv2,.001,.999)).rgb;
+          c=mix(c,mix(vec3(dot(c,vec3(.3,.5,.2))),c,.7)*vec3(.40,.44,.48),uPen);
+          vec2 q=abs(vUv2-.5)*2.;
+          gl_FragColor=vec4(mix(c,vec3(.0,.10,.185),max(smoothstep(.86,1.,q.x),smoothstep(.84,1.,q.y))),1.);
         }`,
     });
     const plano = new THREE.PlaneGeometry(ANCHO * 1.9, ALTO * 2.6);
@@ -314,8 +142,6 @@ export class Delta {
     malla.position.set((X0 + X1) / 2, 0, (Z0 + Z1) / 2);
     this.escena.add(malla);
   }
-
-  // ── Corriente ────────────────────────────────────────────────────────
 
   private crearAgua() {
     const partes = this.cauces.map((e, id) => {
@@ -349,7 +175,9 @@ export class Delta {
       uniforms: { uT: { value: 0 }, uLuz: { value: this.luz }, uTono: { value: this.tono }, uPen: { value: 0 } },
       vertexShader: /* glsl */ `attribute float aId; varying vec2 vU; varying float vL,vC,vS; uniform float uLuz[${N}]; uniform float uTono[${N}];
         void main(){ int i=int(aId+.5); vL=uLuz[i]; vC=uTono[i]; vS=aId; vU=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
-      fragmentShader: /* glsl */ `precision highp float; varying vec2 vU; varying float vL,vC,vS; uniform float uT,uPen; ${RUIDO}
+      fragmentShader: /* glsl */ `precision highp float; varying vec2 vU; varying float vL,vC,vS; uniform float uT,uPen; 
+        float h21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+        float vn(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }
         void main(){
           float u=vU.x-uT*(2.1+vL*3.4), v=abs(vU.y);
           float hebra=vn(vec2(u*.55+vS*17.,vU.y*3.+vS))*vn(vec2(u*1.5+vS*5.,vU.y*5.));
@@ -372,46 +200,72 @@ export class Delta {
   // ── Materias ─────────────────────────────────────────────────────────
 
   private crearGemas() {
-    const esfera = new THREE.SphereGeometry(1, 40, 28);
+    const lugar = new THREE.InstancedBufferAttribute(new Float32Array(MATERIAS.flatMap((m, i) => [m.x, m.y, RADIO[i]])), 3);
+    const color = new THREE.InstancedBufferAttribute(new Float32Array(MATERIAS.flatMap((m) => {
+      const n = parseInt(AREAS[m.area].color.slice(1), 16);
+      return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+    })), 3);
+    const estado = new THREE.InstancedBufferAttribute(new Float32Array(N * 2).fill(1), 2); // brillo, elegida
+    const marcas = new THREE.InstancedBufferAttribute(new Float32Array(N * 2), 2); // arco, latido
+    estado.setUsage(THREE.DynamicDrawUsage);
+    const tiempo = { value: 0 };
+    this.gemas = { estado, marcas, tiempo };
+
+    const instanciar = (base: THREE.BufferGeometry) => {
+      const g = new THREE.InstancedBufferGeometry();
+      g.index = base.index;
+      g.setAttribute("position", base.getAttribute("position"));
+      g.setAttribute("aLugar", lugar);
+      g.setAttribute("aColor", color);
+      g.setAttribute("aEstado", estado);
+      g.setAttribute("aMarcas", marcas);
+      g.instanceCount = N;
+      return g;
+    };
+    const agregar = (g: THREE.BufferGeometry, m: THREE.Material, orden: number) => {
+      const malla = new THREE.Mesh(g, m);
+      malla.frustumCulled = false;
+      malla.renderOrder = orden;
+      this.escena.add(malla);
+    };
+
     const disco = new THREE.PlaneGeometry(2, 2);
     disco.rotateX(-Math.PI / 2);
-    for (const m of MATERIAS) {
-      const r = (m.codigo === 533 ? 1.35 : 0.78) + (m.horas / 160) * 0.62;
-      const color = new THREE.Color(AREAS[m.area].color);
-      const mat = new THREE.MeshPhysicalMaterial({
-        color, roughness: 0.34, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.04,
-        envMapIntensity: 0.9, emissive: color, emissiveIntensity: 0.05, transparent: true,
-      });
-      const malla = new THREE.Mesh(esfera, mat);
-      malla.position.set(m.x, r * 0.42, m.y);
-      malla.scale.set(r, r * 0.78, r);
-      malla.renderOrder = 4;
-      const aro = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false,
-        uniforms: { uArco: { value: 0 }, uLatido: { value: 0 }, uSel: { value: 0 }, uOp: { value: 1 }, uT: { value: 0 } },
-        vertexShader: `varying vec2 vP; void main(){ vP=position.xz; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
-        fragmentShader: /* glsl */ `precision highp float; varying vec2 vP; uniform float uArco,uLatido,uSel,uOp,uT;
-          void main(){
-            float d=length(vP), aa=fwidth(d)*1.3;
-            float sombra=smoothstep(1.,.18,length(vP-vec2(.07,.06)))*.62;
-            vec4 c=vec4(.0,.04,.09,sombra);
-            float an=fract(atan(vP.x,-vP.y)/6.28318+1.);
-            float anillo=smoothstep(.60-aa,.60,d)*(1.-smoothstep(.69,.69+aa,d))*step(an,uArco)*step(.001,uArco);
-            c=mix(c,vec4(1.),anillo);
-            float f=fract(uT*.42); float onda=(1.-smoothstep(0.,.05+aa,abs(d-(.5+f*.48))))*(1.-f)*uLatido;
-            c=mix(c,vec4(1.,1.,1.,1.),onda);
-            float s=smoothstep(.78-aa,.78,d)*(1.-smoothstep(.85,.85+aa,d))*uSel;
-            c=mix(c,vec4(1.),s);
-            gl_FragColor=vec4(c.rgb,c.a*uOp);
-          }`,
-      });
-      const base = new THREE.Mesh(disco, aro);
-      base.position.set(m.x, 0.2, m.y);
-      base.scale.setScalar(r * 2.15);
-      base.renderOrder = 3;
-      this.escena.add(base, malla);
-      this.gemas.set(m.codigo, { malla, mat, aro, brillo: 1, r });
-    }
+    agregar(instanciar(disco), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, depthTest: false,
+      uniforms: { uT: tiempo },
+      vertexShader: /* glsl */ `attribute vec3 aLugar; attribute vec2 aEstado,aMarcas; varying vec2 vP; varying vec4 vE; uniform float uT;
+        void main(){ vP=position.xz; vE=vec4(aEstado,aMarcas); gl_Position=projectionMatrix*viewMatrix*vec4(aLugar.x+position.x*aLugar.z*2.15,.2,aLugar.y+position.z*aLugar.z*2.15,1.); }`,
+      fragmentShader: /* glsl */ `varying vec2 vP; varying vec4 vE; uniform float uT;
+        void main(){
+          float d=length(vP), aa=fwidth(d)*1.3;
+          vec4 c=vec4(.0,.04,.09,smoothstep(1.,.18,length(vP-vec2(.07,.06)))*.62);
+          float an=fract(atan(vP.x,-vP.y)/6.28318+1.);
+          c=mix(c,vec4(1.),smoothstep(.60-aa,.60,d)*(1.-smoothstep(.69,.69+aa,d))*step(an,vE.z)*step(.001,vE.z));
+          float f=fract(uT*.42); c=mix(c,vec4(1.),(1.-smoothstep(0.,.05+aa,abs(d-(.5+f*.48))))*(1.-f)*vE.w);
+          c=mix(c,vec4(1.),smoothstep(.78-aa,.78,d)*(1.-smoothstep(.85,.85+aa,d))*vE.y);
+          gl_FragColor=vec4(c.rgb,c.a*(.35+vE.x*.65));
+        }`,
+    }), 3);
+
+    agregar(instanciar(new THREE.SphereGeometry(1, 28, 18)), new THREE.ShaderMaterial({
+      transparent: true,
+      vertexShader: /* glsl */ `attribute vec3 aLugar,aColor; attribute vec2 aEstado; varying vec3 vN,vV,vC; varying float vB;
+        void main(){
+          float r=aLugar.z*(.8+aEstado.x*.2)*(1.+aEstado.y*.18);
+          vec3 p=vec3(aLugar.x,aLugar.z*.42,aLugar.y)+position*vec3(r,r*.78,r);
+          vN=vec3(position.x,position.y/.78,position.z); vV=cameraPosition-p; vC=aColor; vB=aEstado.x;
+          gl_Position=projectionMatrix*viewMatrix*vec4(p,1.); }`,
+      // Una perla con una sola ventana de luz: alcanza con la cuenta, sin luces ni reflejos de verdad.
+      fragmentShader: /* glsl */ `varying vec3 vN,vV,vC; varying float vB;
+        void main(){
+          vec3 n=normalize(vN), v=normalize(vV), l=vec3(-.493,.789,-.345);
+          float dif=max(0.,dot(n,l)*.62+.38), borde=pow(1.-max(0.,dot(n,v)),3.);
+          float ventana=smoothstep(.90,.985,dot(reflect(-v,n),l));
+          vec3 c=vC*(.26+.80*dif)+vec3(.10,.20,.30)*borde*.6;
+          gl_FragColor=vec4(mix(c,vec3(1.),ventana*.62),.3+vB*.7);
+        }`,
+    }), 4);
   }
 
   // ── Lo que pide la interfaz ──────────────────────────────────────────
@@ -419,6 +273,7 @@ export class Delta {
   registrar(codigo: number, el: HTMLElement | null) {
     if (el) this.etiquetas.set(codigo, el);
     else this.etiquetas.delete(codigo);
+    this.despertar();
   }
 
   setVista(v: Vista) {
@@ -426,6 +281,7 @@ export class Delta {
     this.vista = v;
     this.libre = false;
     this.apuntar();
+    if (v === "mapa") this.afinar();
   }
 
   setMargen(derecha: number, abajo: number, arriba: number) {
@@ -453,28 +309,41 @@ export class Delta {
     });
     this.penumbraMeta = vivos.size ? 1 : 0;
     this.vivos = vivos;
+    this.despertar();
     this.libre = false;
     this.apuntar();
   }
-  private penumbraMeta = 0;
-  private vivos = new Set<number>();
 
-  private conMarcas = false;
   setAvance(a: Avance, disponibles: Set<number>) {
     this.conMarcas = disponibles.size > 0;
-    for (const [codigo, g] of this.gemas) {
-      g.aro.uniforms.uArco.value = a[codigo] === "aprobada" ? 1 : a[codigo] === "regular" ? 0.5 : 0;
-      g.aro.uniforms.uLatido.value = disponibles.has(codigo) ? 1 : 0;
-    }
+    MATERIAS.forEach((m, i) => this.gemas.marcas.setXY(i, a[m.codigo] === "aprobada" ? 1 : a[m.codigo] === "regular" ? 0.5 : 0, disponibles.has(m.codigo) ? 1 : 0));
+    this.gemas.marcas.needsUpdate = true;
+    this.despertar();
   }
 
   acercar(factor: number) {
     this.libre = true;
     this.meta.d = THREE.MathUtils.clamp(this.meta.d * factor, 34, this.distanciaMaxima());
+    this.despertar();
   }
 
   private distanciaMaxima() {
     return Math.max(this.encuadre(-68, 84, -31, 34).d * 1.15, 120);
+  }
+
+  /** La piedra en alta se baja recién al entrar al mapa, y solo si el equipo viene bien. */
+  private async afinar() {
+    if (this.fina || this.fijo || this.nivel > 1 || Math.min(screen.width, screen.height) < 700) return;
+    this.fina = true;
+    try {
+      const t = await cargarPiedra(4096);
+      if (this.muerto) return t.dispose();
+      const vieja = this.tierra.uniforms.uB.value as THREE.Texture;
+      this.renderer.initTexture(t);
+      this.tierra.uniforms.uB.value = t;
+      vieja.dispose();
+      this.despertar();
+    } catch {}
   }
 
   private encuadre(x0: number, x1: number, z0: number, z1: number) {
@@ -485,6 +354,7 @@ export class Delta {
   }
 
   private apuntar(yaMismo = false) {
+    this.despertar();
     const m = this.meta;
     m.corrX = this.margen.derecha / 2;
     m.corrY = (this.margen.abajo - this.margen.arriba) / 2;
@@ -515,10 +385,20 @@ export class Delta {
   }
 
   private asentar() {
-    this.rig = { ...this.meta };
-    this.nubes = this.vista === "inicio" ? 0.36 : 0;
+    Object.assign(this.rig, this.meta);
     this.penumbra = this.penumbraMeta;
-    this.luz.forEach((_, i) => (this.luz[i] = this.luzMeta[i]));
+    this.luzMeta.forEach((l, i) => (this.luz[i] = l));
+    MATERIAS.forEach((m, i) => (this.brillo[i] = this.estaVivo(m.codigo) ? 1 : 0));
+  }
+
+  private estaVivo(codigo: number) {
+    return !this.vivos.size || this.vivos.has(codigo);
+  }
+
+  /** Avisa que algo cambió: se anima a pleno por un rato y después se afloja. */
+  private despertar() {
+    this.pendiente = true;
+    this.despierto = performance.now() + 1800;
   }
 
   // ── Gestos ───────────────────────────────────────────────────────────
@@ -534,6 +414,7 @@ export class Delta {
     oir("pointerdown", (e: PointerEvent) => {
       if (this.vista !== "mapa") return;
       dedos.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.arrastrando = true;
       el.setPointerCapture(e.pointerId);
     });
     oir("pointermove", (e: PointerEvent) => {
@@ -550,10 +431,15 @@ export class Delta {
       this.meta.z = THREE.MathUtils.clamp(this.meta.z - ((e.clientY - p.y) * k) / Math.cos(this.meta.pitch), -36, 38);
       this.rig.x = suave(this.rig.x, this.meta.x, 0.6);
       this.rig.z = suave(this.rig.z, this.meta.z, 0.6);
+      this.despertar();
       p.x = e.clientX;
       p.y = e.clientY;
     });
-    const soltar = (e: PointerEvent) => dedos.delete(e.pointerId);
+    const soltar = (e: PointerEvent) => {
+      dedos.delete(e.pointerId);
+      this.arrastrando = dedos.size > 0;
+      this.despertar();
+    };
     oir("pointerup", soltar);
     oir("pointercancel", soltar);
     oir("wheel", (e: WheelEvent) => {
@@ -576,41 +462,69 @@ export class Delta {
   private medir() {
     this.w = this.lienzo.clientWidth || innerWidth;
     this.h = this.lienzo.clientHeight || innerHeight;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, this.lentos > 3 ? 1 : 2));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, NIVELES[this.nivel]));
     this.renderer.setSize(this.w, this.h, false);
     this.camara.aspect = this.w / this.h;
+    this.despertar();
   }
 
   // ── Cuadro a cuadro ──────────────────────────────────────────────────
 
-  private ciclo(ahora: number) {
+  private ciclo = (ahora: number) => {
     this.cuadro = requestAnimationFrame(this.ciclo);
-    if (document.hidden) return;
-    const crudo = this.antes ? ahora - this.antes : 16;
+    const crudo = ahora - this.antes;
     this.antes = ahora;
-    const dt = Math.min(crudo, 60) / 1000;
-    // Si el equipo no llega, se baja la resolución una sola vez.
-    if (this.t > 3 && this.lentos <= 3) {
-      this.lentos = crudo > 34 ? this.lentos + 0.05 : Math.max(0, this.lentos - 0.02);
-      if (this.lentos > 3) this.medir();
+    if (document.hidden || crudo > 1000) return;
+
+    if (this.fijo || this.menosMovimiento.matches) {
+      if (!this.pendiente) return;
+      if (this.fijo) {
+        // Mientras se arrastra, liviano; al soltar, un cuadro nítido.
+        const escala = Math.min(devicePixelRatio, this.arrastrando ? 0.5 : 1);
+        if (this.renderer.getPixelRatio() !== escala) this.renderer.setPixelRatio(escala);
+      }
+      this.asentar();
+      this.dibujar();
+      return;
     }
+    this.vigilar(crudo);
+    // En reposo alcanza con 30 cuadros por segundo para que corra el agua.
+    if (ahora > this.despierto && ahora - this.ultimo < 30) return;
+    const dt = Math.min(ahora - this.ultimo, 60) / 1000;
+    this.ultimo = ahora;
     this.avanzar(dt);
+    this.dibujar();
+  };
+
+  /** Si el equipo no llega, baja la resolución de a un escalón; al final, deja de animar. */
+  private vigilar(crudo: number) {
+    this.ritmo = suave(this.ritmo, Math.min(crudo, 60), 0.06);
+    // 40 ms y no menos: el ahorro de batería de los celulares ya fija 33.
+    if (++this.muestras < 24 || this.ritmo < 40) return;
+    this.muestras = 0;
+    this.ritmo = 16;
+    if (this.nivel < NIVELES.length - 1) this.nivel++;
+    else this.fijo = true;
+    try {
+      sessionStorage.setItem(NIVEL_GUARDADO, String(this.fijo ? NIVELES.length : this.nivel));
+    } catch {}
+    this.medir();
   }
 
-  avanzar(dt: number) {
-    const quieto = this.quieto.matches;
-    if (quieto) this.asentar();
-    else {
-      this.t += dt;
-      const k = 1 - Math.exp(-dt * (this.vista === "inicio" ? 1.5 : 3.1));
-      for (const c of Object.keys(this.rig) as (keyof typeof this.rig)[]) this.rig[c] = suave(this.rig[c], this.meta[c], k);
-      this.nubes = suave(this.nubes, this.vista === "inicio" ? 0.36 : 0, 1 - Math.exp(-dt * 1.4));
-      const q = 1 - Math.exp(-dt * 5);
-      this.penumbra = suave(this.penumbra, this.penumbraMeta, q);
-      this.luz.forEach((l, i) => (this.luz[i] = suave(l, this.luzMeta[i], q)));
-    }
+  private avanzar(dt: number) {
+    this.t += dt;
+    const k = 1 - Math.exp(-dt * (this.vista === "inicio" ? 1.9 : 3.4));
+    for (const c of Object.keys(this.rig) as (keyof typeof this.rig)[]) this.rig[c] = suave(this.rig[c], this.meta[c], k);
+    const q = 1 - Math.exp(-dt * 5);
+    this.penumbra = suave(this.penumbra, this.penumbraMeta, q);
+    for (let i = 0; i < this.luz.length; i++) this.luz[i] = suave(this.luz[i], this.luzMeta[i], q);
+    MATERIAS.forEach((m, i) => (this.brillo[i] = suave(this.brillo[i], this.estaVivo(m.codigo) ? 1 : 0, q)));
+  }
+
+  private dibujar() {
+    this.pendiente = false;
     const r = this.rig;
-    const deriva = this.vista === "inicio" && !quieto ? Math.sin(this.t * 0.09) * 9 : 0;
+    const deriva = this.vista === "inicio" ? Math.sin(this.t * 0.09) * 9 : 0;
     const yaw = r.yaw + (deriva ? Math.sin(this.t * 0.06) * 0.05 : 0);
     const cx = r.x + deriva, s = Math.sin(r.pitch) * r.d;
     this.camara.position.set(cx + Math.sin(yaw) * s, Math.cos(r.pitch) * r.d, r.z + Math.cos(yaw) * s);
@@ -618,53 +532,45 @@ export class Delta {
     this.camara.setViewOffset(this.w, this.h, r.corrX, r.corrY, this.w, this.h);
     this.camara.updateMatrixWorld();
 
-    const u = this.tierra.uniforms;
-    u.uT.value = this.t;
-    u.uNube.value = this.nubes;
-    u.uPen.value = this.penumbra * 0.82;
-    u.uD.value = r.d;
+    this.tierra.uniforms.uPen.value = this.penumbra * 0.82;
     this.agua.uniforms.uT.value = this.t;
     this.agua.uniforms.uPen.value = this.penumbra;
-
-    for (const [codigo, g] of this.gemas) {
-      const vivo = !this.vivos.size || this.vivos.has(codigo);
-      g.brillo = quieto ? (vivo ? 1 : 0) : suave(g.brillo, vivo ? 1 : 0, 1 - Math.exp(-dt * 6));
-      const sel = this.foco.sel === codigo;
-      g.mat.opacity = 0.3 + g.brillo * 0.7;
-      const esc = g.r * (0.8 + g.brillo * 0.2) * (sel ? 1.18 : 1);
-      g.malla.scale.set(esc, esc * 0.78, esc);
-      g.aro.uniforms.uT.value = this.t + codigo * 0.13;
-      g.aro.uniforms.uOp.value = 0.35 + g.brillo * 0.65;
-      g.aro.uniforms.uSel.value = sel ? 1 : 0;
-    }
+    this.gemas.tiempo.value = this.t;
+    MATERIAS.forEach((m, i) => this.gemas.estado.setXY(i, this.brillo[i], this.foco.sel === m.codigo ? 1 : 0));
+    this.gemas.estado.needsUpdate = true;
     this.renderer.render(this.escena, this.camara);
     this.ubicarEtiquetas();
   }
 
+  private huella = "";
   private ubicarEtiquetas() {
-    const pxPorU = this.h / (2 * Math.tan(((this.camara.fov / 2) * Math.PI) / 180) * this.rig.d);
-    const mostrar = this.vista === "mapa" && this.rig.pitch < 0.62;
-    if (this.etiquetas.size) this.lienzo.parentElement?.classList.toggle("apretado", pxPorU < 7.6);
+    const r = this.rig;
+    const mostrar = this.vista === "mapa" && r.pitch < 0.62;
+    // Con la cámara quieta no hay nada que mover en el DOM.
+    const huella = mostrar
+      ? [r.x, r.z, r.d, r.corrX, r.corrY].map((n) => n.toFixed(2)).join() + r.pitch.toFixed(3) + [this.w, this.h, this.foco.sel, this.conMarcas, this.etiquetas.size, [...this.vivos]].join()
+      : `oculto${this.etiquetas.size}`;
+    if (huella === this.huella) return;
+    this.huella = huella;
+
+    const pxPorU = this.h / (2 * Math.tan(((this.camara.fov / 2) * Math.PI) / 180) * r.d);
+    this.lienzo.parentElement?.classList.toggle("sin-etiquetas", !mostrar);
+    if (!mostrar) return;
+    this.lienzo.parentElement?.classList.toggle("apretado", pxPorU < 7.6);
     for (const [codigo, el] of this.etiquetas) {
-      if (codigo < 10) {
-        // Los carteles de año se identifican del 1 al 5.
-        this.v.set([-52, -27, -1, 25, 48][codigo - 1], 0, -33.5).project(this.camara);
-      } else {
-        const m = porCodigo.get(codigo)!;
-        this.v.set(m.x, 0.4, m.y).project(this.camara);
-      }
-      const x = ((this.v.x + 1) / 2) * this.w, y = ((1 - this.v.y) / 2) * this.h;
-      const vivo = codigo < 10 ? !this.vivos.size : !this.vivos.size || this.vivos.has(codigo);
-      const op = !mostrar || (this.w < 760 && pxPorU < 5.9 && !this.vivos.size) ? 0 : vivo ? 1 : pxPorU > 11 ? 0.45 : 0;
-      el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0)`;
-      el.style.opacity = String(op);
-      el.style.setProperty("--r", `${((this.gemas.get(codigo)?.r ?? 1) * pxPorU * (this.foco.sel === codigo ? 1.95 : this.conMarcas ? 1.45 : 1.1)).toFixed(1)}px`);
-      const oculto = !mostrar;
-      if (el.inert !== oculto) el.inert = oculto;
+      const m = porCodigo.get(codigo);
+      // Los carteles de año se identifican del 1 al 5.
+      if (m) this.v.set(m.x, 0.4, m.y).project(this.camara);
+      else this.v.set([-52, -27, -1, 25, 48][codigo - 1], 0, -33.5).project(this.camara);
+      const vivo = m ? this.estaVivo(codigo) : !this.vivos.size;
+      el.style.transform = `translate3d(${(((this.v.x + 1) / 2) * this.w).toFixed(1)}px,${(((1 - this.v.y) / 2) * this.h).toFixed(1)}px,0)`;
+      el.style.opacity = this.w < 760 && pxPorU < 5.9 && !this.vivos.size ? "0" : vivo ? "1" : pxPorU > 11 ? "0.45" : "0";
+      if (m) el.style.setProperty("--r", `${(RADIO[PUESTO.get(codigo)!] * pxPorU * (this.foco.sel === codigo ? 1.95 : this.conMarcas ? 1.45 : 1.1)).toFixed(1)}px`);
     }
   }
 
   destruir() {
+    this.muerto = true;
     cancelAnimationFrame(this.cuadro);
     this.limpiar.forEach((f) => f());
     this.escena.traverse((o) => {
@@ -672,7 +578,7 @@ export class Delta {
       m.geometry?.dispose();
       (m.material as THREE.Material | undefined)?.dispose?.();
     });
-    this.horneado.dispose();
+    (this.tierra.uniforms.uB.value as THREE.Texture | null)?.dispose();
     this.renderer.dispose();
   }
 }
