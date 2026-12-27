@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { AREAS, MATERIAS, porCodigo, type Avance } from "./plan";
 
-// El plan como un delta tallado en malaquita, con los ríos en oro. Cada
+// El plan como un delta tallado en lapislázuli, con los ríos en oro. Cada
 // correlatividad es un cauce que corre de una materia a la que habilita.
 
 const X0 = -95, X1 = 115, Z0 = -82, Z1 = 82;
@@ -69,7 +69,7 @@ function estudio() {
       side: THREE.BackSide,
       vertexShader: `varying vec3 vP; void main(){ vP=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
       fragmentShader: `varying vec3 vP; void main(){ float h=vP.y*.5+.5;
-        vec3 c=mix(vec3(.02,.09,.07),vec3(.62,.70,.68),smoothstep(.35,1.,h));
+        vec3 c=mix(vec3(.02,.07,.12),vec3(.62,.67,.72),smoothstep(.35,1.,h));
         float v=smoothstep(.90,.95,dot(vP,normalize(vec3(-.5,.8,-.35))));
         gl_FragColor=vec4(c+v*5.,1.); }`,
     }),
@@ -111,7 +111,7 @@ export class Delta {
 
   constructor(private lienzo: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas: lienzo, antialias: true, powerPreference: "high-performance" });
-    this.renderer.setClearColor(0x031c19, 1);
+    this.renderer.setClearColor(0x001a2f, 1);
     this.luz = this.cauces.map(() => 0);
     this.luzMeta = this.cauces.map(() => 0);
     this.tono = this.cauces.map(() => 0);
@@ -237,16 +237,19 @@ export class Delta {
           float costa=${(COSTA - X0).toFixed(1)}+(fbm(vec2(w.y*.035,3.))-.5)*20.+(fbm(vec2(w.y*.3,8.))-.5)*4.;
           float mar=smoothstep(-3.6,3.6,w.x-costa);
           float agua=max(m,mar);
-          // Malaquita: anillos finos y anchos que se aprietan contra la orilla
+          // Piedra azul: anillos finos y anchos que se aprietan contra la orilla
           float t=campo(w)*1.15-smoothstep(.02,.5,agua)*.1;
           float ancha=.5+.5*sin(t*30.+fbm(w*.09)*5.), media=.5+.5*sin(t*83.+1.3), fina=.5+.5*sin(t*230.);
           float v=ancha*.52+media*.33+fina*.15;
-          vec3 c=mix(vec3(.008,.105,.092),vec3(.016,.225,.18),smoothstep(.12,.42,v));
-          c=mix(c,vec3(.035,.37,.275),smoothstep(.42,.68,v));
-          c=mix(c,vec3(.17,.58,.43),smoothstep(.72,.98,v)*.72);
+          vec3 c=mix(vec3(.0,.075,.15),vec3(.0,.17,.31),smoothstep(.12,.42,v));
+          c=mix(c,vec3(.0,.31,.52),smoothstep(.42,.68,v));
+          c=mix(c,vec3(.10,.55,.83),smoothstep(.72,.98,v)*.72);
           float veta=fbm(w*vec2(.5,.9)+t*4.);
           c*=.72+veta*.56; c*=.94+.12*vn(w*8.);
-          c=mix(c,vec3(.006,.09,.085),smoothstep(.62,.9,fbm(w*.034+3.))*.5);
+          c=mix(c,vec3(.0,.06,.13),smoothstep(.62,.9,fbm(w*.034+3.))*.5);
+          // Pirita: el polvo dorado que trae el lapislázuli
+          float p1=smoothstep(.80,.9,vn(w*6.5))*smoothstep(.5,.68,fbm(w*.16+11.));
+          c=mix(c,vec3(.95,.74,.36),p1*.75);
           // Sombra del engaste
           float dentro=smoothstep(.488,.508,agua);
           c*=1.-smoothstep(.34,.49,agua)*.6*(1.-dentro);
@@ -260,7 +263,7 @@ export class Delta {
           // El mar recibe el oro en plumas y se va a lo hondo
           float lejos=smoothstep(-2.,15.,w.x-costa);
           float pluma=fbm(vec2(w.x*.05-fbm(w*.09)*1.8,w.y*.11+fbm(w*.06+4.)*2.2));
-          vec3 oceano=mix(vec3(.90,.68,.32),vec3(.01,.17,.24),smoothstep(.18,.62,lejos*.95+(pluma-.5)*.9));
+          vec3 oceano=mix(vec3(.90,.68,.32),vec3(.0,.10,.22),smoothstep(.18,.62,lejos*.95+(pluma-.5)*.9));
           c=mix(c,mix(oro,oceano,mar),dentro);
           gl_FragColor=vec4(clamp(c,0.,1.),dentro);
         }`,
@@ -291,16 +294,16 @@ export class Delta {
           c+=b.a*vec3(1.,.9,.66)*smoothstep(.2,.75,ola)*.3;
           // Fuera del foco, el terreno se apaga
           float l=dot(c,vec3(.3,.5,.2));
-          c=mix(c,mix(vec3(l),c,.7)*vec3(.4,.46,.46),uPen);
+          c=mix(c,mix(vec3(l),c,.7)*vec3(.40,.44,.48),uPen);
           // Bordes de la escena
           vec2 q=abs(uv-.5)*2.; float fin=max(smoothstep(.86,1.,q.x),smoothstep(.84,1.,q.y));
-          c=mix(c,vec3(.012,.11,.098),fin);
+          c=mix(c,vec3(.0,.10,.185),fin);
           if(uNube>.004){
             vec2 p=vW*.022+vec2(uT*.012,0.);
             float s=fbm(p+fbm(p*2.+5.)*.7), so=fbm(p+vec2(.09,.07)+fbm(p*2.+5.)*.7);
             float corte=mix(.64,.34,uNube);
             c*=1.-smoothstep(corte,corte+.24,so)*.42*min(1.,uNube*2.);
-            c=mix(c,vec3(.97,1.,.985),smoothstep(corte+.04,corte+.34,s)*min(1.,uNube*1.9)*.93);
+            c=mix(c,vec3(.97,.985,1.),smoothstep(corte+.04,corte+.34,s)*min(1.,uNube*1.9)*.93);
           }
           gl_FragColor=vec4(c,1.);
         }`,
@@ -391,7 +394,7 @@ export class Delta {
           void main(){
             float d=length(vP), aa=fwidth(d)*1.3;
             float sombra=smoothstep(1.,.18,length(vP-vec2(.07,.06)))*.62;
-            vec4 c=vec4(.0,.06,.05,sombra);
+            vec4 c=vec4(.0,.04,.09,sombra);
             float an=fract(atan(vP.x,-vP.y)/6.28318+1.);
             float anillo=smoothstep(.60-aa,.60,d)*(1.-smoothstep(.69,.69+aa,d))*step(an,uArco)*step(.001,uArco);
             c=mix(c,vec4(1.),anillo);

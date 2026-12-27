@@ -118,7 +118,7 @@ export default function App() {
       escena.current?.setMargen(
         abierto && !angosto ? Math.min(500, innerWidth * 0.44) : 0,
         abierto && angosto ? innerHeight * 0.6 : vista === "mapa" ? (angosto ? 150 : panel === "chat" ? 100 : abierto || innerWidth < 1180 ? 145 : 100) : 0,
-        vista === "mapa" ? 64 : 0,
+        vista === "mapa" ? (angosto ? 96 : 64) : 0,
       );
     };
     medir();
@@ -249,8 +249,8 @@ export default function App() {
       <div className="velo" aria-hidden="true" />
 
       <header className="barra">
-        <button type="button" className="marca" onClick={inicio} aria-label="Delta, volver al inicio">
-          Delta
+        <button type="button" className="marca" onClick={inicio} aria-label="Licenciatura en Sistemas de Información FCyT, volver al inicio">
+          <span>Licenciatura en Sistemas</span> <span>de Información FCyT</span>
         </button>
         <nav aria-label="Secciones">
           <button type="button" aria-pressed={vista === "mapa" && (panel === null || panel === "materia")} onClick={() => abrir(null)}>
@@ -268,8 +268,7 @@ export default function App() {
       <main className="portada" inert={vista !== "inicio"}>
         <h1>Preguntale al plan de estudios</h1>
         <p className="bajada">
-          Correlativas, regularidad, mesas y equivalencias de la Licenciatura en Sistemas de Información. Cada respuesta te muestra la
-          resolución y la página de donde sale.
+          Correlativas, regularidad, mesas de examen y equivalencias. Cada respuesta te muestra la resolución y la página de donde sale.
         </p>
         <Preguntar grande atajo onPreguntar={preguntar} ocupado={ocupado} ejemplo="Escribí tu duda" />
         <ul className="ejemplos">
@@ -282,6 +281,9 @@ export default function App() {
           ))}
         </ul>
         <p className="aviso">
+          Corresponde al plan 2010 (Res. CS N° 397/10). Si ingresaste en 2026 o después, te toca{" "}
+          <a href="https://fcyt.uader.edu.ar/la-fcyt-implementara-nuevos-planes-de-estudio-en-tres-carreras-a-partir-de-2027/">el plan nuevo</a>.
+          <br />
           Proyecto estudiantil, no es un canal oficial de la UADER. Ante un trámite, confirmá en Alumnado.{" "}
           <a href="https://github.com/facuuurz/RAG-Analisis-de-sistemas-FCyT">Código en GitHub</a>
         </p>

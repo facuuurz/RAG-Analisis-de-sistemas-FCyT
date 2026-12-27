@@ -4,9 +4,9 @@ import "@fontsource/grenze/500.css";
 import "@fontsource/grenze/600.css";
 import "./globals.css";
 
-const titulo = "Delta: preguntale al plan de estudios";
+const titulo = "Licenciatura en Sistemas de Información FCyT";
 const descripcion =
-  "Asistente para estudiantes de la Licenciatura en Sistemas de Información de la FCyT. Responde con las resoluciones y muestra el mapa de correlatividades.";
+  "Preguntale al plan de estudios: respuestas con la resolución y la página, y un mapa de correlatividades. Proyecto estudiantil.";
 
 const base = process.env.VERCEL_PROJECT_PRODUCTION_URL;
 
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
   openGraph: { title: titulo, description: descripcion, locale: "es_AR", type: "website" },
 };
 
-export const viewport: Viewport = { themeColor: "#031c19", width: "device-width", initialScale: 1, viewportFit: "cover" };
+export const viewport: Viewport = { themeColor: "#001a2f", width: "device-width", initialScale: 1, viewportFit: "cover" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

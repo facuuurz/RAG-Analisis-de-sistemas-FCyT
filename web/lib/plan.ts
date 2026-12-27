@@ -23,8 +23,8 @@ export type Materia = {
 export const AREAS: Record<Area, { nombre: string; color: string }> = {
   sistemas: { nombre: "Sistemas", color: "#ff4b3a" },
   computacion: { nombre: "Computación", color: "#ffffff" },
-  exactas: { nombre: "Ciencias Exactas", color: "#2f62ff" },
-  sociales: { nombre: "Ciencias Sociales", color: "#c77dff" },
+  exactas: { nombre: "Ciencias Exactas", color: "#19d3a2" },
+  sociales: { nombre: "Ciencias Sociales", color: "#f3a6ff" },
 };
 
 type Fila = [number, string, Area, "A" | "C1" | "C2", number, number, number[], number[]?];

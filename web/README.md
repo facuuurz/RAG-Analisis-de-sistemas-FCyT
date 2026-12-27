@@ -1,4 +1,4 @@
-# Delta
+# Licenciatura en Sistemas de Información FCyT
 
 Interfaz web del asistente RAG de la Licenciatura en Sistemas de Información (FCyT, UADER): chat con las resoluciones, mapa 3D de correlatividades y seguimiento de avance.
 
