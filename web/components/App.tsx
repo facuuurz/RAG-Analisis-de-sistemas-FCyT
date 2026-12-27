@@ -228,7 +228,7 @@ export default function App() {
   const nombrePanel = panel === "materia" ? "materia" : panel;
 
   return (
-    <div className={`app ${vista} ${panel ? "con-panel" : ""} ${foco.sel || foco.citadas.size ? "con-foco" : ""}`}>
+    <div className={`app ${vista} ${panel ? "con-panel" : ""} ${sinMapa ? "plano" : ""}`}>
       <canvas ref={lienzo} className={lista ? "lienzo lista" : "lienzo"} aria-hidden="true" />
 
       <div className="etiquetas" role="group" aria-label="Materias en el mapa">
@@ -299,7 +299,7 @@ export default function App() {
                 </li>
               ))}
             </ul>
-            <div className="zoom">
+            <div className="zoom" hidden={sinMapa}>
               <button type="button" aria-label="Acercar el mapa" onClick={() => escena.current?.acercar(0.75)}>
                 +
               </button>
