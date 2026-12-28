@@ -5,7 +5,13 @@ import { MATERIAS, materiasEn, type Avance } from "@/lib/plan";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const MODELO = process.env.GEMINI_MODEL || "gemini-flash-latest";
+// Se prueban en orden: si uno no arranca a tiempo o falla, sigue el próximo.
+const MODELOS = [
+  ...(process.env.GEMINI_MODEL ? [{ id: process.env.GEMINI_MODEL, piensa: undefined, espera: 12_000 }] : []),
+  { id: "gemini-3.5-flash-lite", piensa: "minimal", espera: 10_000 },
+  { id: "gemini-3.1-flash-lite", piensa: "minimal", espera: 10_000 },
+  { id: "gemini-flash-latest", piensa: "low", espera: 14_000 },
+];
 const BASE = process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta";
 const LARGO_MAXIMO = 500;
 
@@ -79,6 +85,7 @@ export async function POST(req: Request) {
         enviar({ t: "fuentes", v: mostrar.slice(0, porPlan ? 1 : 3), abiertas: !delPlan });
       };
 
+      let escrito = false;
       try {
         if (charla) {
           enviar({ t: "modo", v: "charla" });
@@ -88,49 +95,64 @@ export async function POST(req: Request) {
         if (!clave) return sinModelo("sin-clave");
 
         const { sistema, usuario } = armarPrompt(consulta, fuentes, avance);
-        const r = await fetch(`${BASE}/models/${MODELO}:streamGenerateContent?alt=sse`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": clave },
-          signal: AbortSignal.any([req.signal, AbortSignal.timeout(45_000)]),
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: sistema }] },
-            contents: [
-              ...historial.flatMap((t) => [
-                { role: "user", parts: [{ text: t.pregunta }] },
-                { role: "model", parts: [{ text: t.respuesta }] },
-              ]),
-              { role: "user", parts: [{ text: usuario }] },
-            ],
-            generationConfig: { temperature: 0 },
-          }),
-        });
-        if (!r.ok || !r.body) {
-          console.error("Gemini respondió", r.status, (await r.text()).slice(0, 400));
-          return sinModelo("error");
-        }
+        const contents = [
+          ...historial.flatMap((t) => [
+            { role: "user", parts: [{ text: t.pregunta }] },
+            { role: "model", parts: [{ text: t.respuesta }] },
+          ]),
+          { role: "user", parts: [{ text: usuario }] },
+        ];
 
-        enviar({ t: "modo", v: "modelo" });
-        const lector = r.body.pipeThrough(new TextDecoderStream()).getReader();
-        let resto = "";
-        let escrito = false;
-        for (;;) {
-          const { value, done } = await lector.read();
-          resto += value ?? "";
-          const renglones = resto.split(/\r?\n/);
-          resto = done ? "" : renglones.pop()!;
-          for (const l of renglones) {
-            if (!l.startsWith("data:")) continue;
-            const partes = JSON.parse(l.slice(5))?.candidates?.[0]?.content?.parts ?? [];
-            const v = partes.filter((p: { thought?: boolean }) => !p.thought).map((p: { text?: string }) => p.text ?? "").join("");
-            if (v) {
-              escrito = true;
-              enviar({ t: "texto", v });
+        for (const m of MODELOS) {
+          // El reloj corre hasta la primera palabra; una vez que escribe, se lo deja terminar.
+          const corte = new AbortController();
+          const reloj = setTimeout(() => corte.abort(new Error("no arrancó a tiempo")), m.espera);
+          try {
+            const r = await fetch(`${BASE}/models/${m.id}:streamGenerateContent?alt=sse`, {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-goog-api-key": clave },
+              signal: AbortSignal.any([req.signal, corte.signal]),
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: sistema }] },
+                contents,
+                generationConfig: { temperature: 0, ...(m.piensa ? { thinkingConfig: { thinkingLevel: m.piensa } } : {}) },
+              }),
+            });
+            if (!r.ok || !r.body) throw new Error(`respondió ${r.status}: ${(await r.text()).slice(0, 300)}`);
+
+            const lector = r.body.pipeThrough(new TextDecoderStream()).getReader();
+            let resto = "";
+            for (;;) {
+              const { value, done } = await lector.read();
+              resto += value ?? "";
+              const renglones = resto.split(/\r?\n/);
+              resto = done ? "" : renglones.pop()!;
+              for (const l of renglones) {
+                if (!l.startsWith("data:")) continue;
+                const partes = JSON.parse(l.slice(5))?.candidates?.[0]?.content?.parts ?? [];
+                const v = partes.filter((p: { thought?: boolean }) => !p.thought).map((p: { text?: string }) => p.text ?? "").join("");
+                if (!v) continue;
+                if (!escrito) {
+                  clearTimeout(reloj);
+                  escrito = true;
+                  enviar({ t: "modo", v: "modelo" });
+                }
+                enviar({ t: "texto", v });
+              }
+              if (done) break;
             }
+            if (!escrito) throw new Error("no devolvió texto");
+            return enviar({ t: "fuentes", v: fuentes, abiertas: false });
+          } catch (e) {
+            if (req.signal.aborted) return;
+            console.error(`Gemini ${m.id}:`, e instanceof Error ? e.message : e);
+            // Si ya había escrito algo, se deja lo escrito con sus fuentes.
+            if (escrito) return enviar({ t: "fuentes", v: fuentes, abiertas: false });
+          } finally {
+            clearTimeout(reloj);
           }
-          if (done) break;
         }
-        if (escrito) enviar({ t: "fuentes", v: fuentes, abiertas: false });
-        else sinModelo("error");
+        sinModelo("error");
       } catch (e) {
         if (!req.signal.aborted) {
           console.error("Falló la consulta", e);

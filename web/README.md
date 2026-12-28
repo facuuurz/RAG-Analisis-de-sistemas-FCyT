@@ -17,7 +17,7 @@ npm run dev
 | Variable | Para qué |
 | --- | --- |
 | `GOOGLE_API_KEY` | La misma clave de Gemini que usa `main.py`. Sin ella la web funciona igual, pero responde con los datos del plan y los fragmentos textuales, sin redactar. |
-| `GEMINI_MODEL` | Opcional. Por defecto, `gemini-flash-latest`. |
+| `GEMINI_MODEL` | Opcional. Modelo que se prueba primero. Si falta, empieza por `gemini-3.5-flash-lite`; si uno tarda o falla, pasa solo al siguiente. |
 
 ## Cómo funciona
 
