@@ -274,7 +274,7 @@ export default function App() {
     const c = cuerpo.current;
     const t = c?.querySelector<HTMLElement>(".turno:nth-last-of-type(1)");
     if (c && t) c.scrollTo({ top: Math.min(t.offsetTop - 12, c.scrollHeight), behavior: "smooth" });
-  }, [turnos.length, panel]);
+  }, [turnos.length, panel, ultimo?.estado]);
 
   const materia = sel ? porCodigo.get(sel)! : null;
   const nombrePanel = panel === "materia" ? "materia" : panel;

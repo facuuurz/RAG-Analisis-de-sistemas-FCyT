@@ -1,5 +1,5 @@
 import { buscar, type Fuente } from "@/lib/buscar";
-import { armarPrompt, NOTICIA_PLAN, preguntaPorPlanNuevo, responderConElPlan, RESPUESTA_PLAN, saludo } from "@/lib/consulta";
+import { armarPrompt, NO_SE, NOTICIA_PLAN, preguntaPorPlanNuevo, responderConElPlan, RESPUESTA_PLAN, saludo } from "@/lib/consulta";
 import { MATERIAS, materiasEn, type Avance } from "@/lib/plan";
 
 export const runtime = "nodejs";
@@ -8,9 +8,9 @@ export const maxDuration = 60;
 // Se prueban en orden: si uno no arranca a tiempo o falla, sigue el próximo.
 const MODELOS = [
   ...(process.env.GEMINI_MODEL ? [{ id: process.env.GEMINI_MODEL, piensa: undefined, espera: 12_000 }] : []),
-  { id: "gemini-3.5-flash-lite", piensa: "minimal", espera: 10_000 },
-  { id: "gemini-3.1-flash-lite", piensa: "minimal", espera: 10_000 },
-  { id: "gemini-flash-latest", piensa: "low", espera: 14_000 },
+  { id: "gemini-3.5-flash-lite", piensa: "low", espera: 10_000 },
+  { id: "gemini-3.6-flash", piensa: "low", espera: 10_000 },
+  { id: "gemini-flash-latest", piensa: "low", espera: 12_000 },
 ];
 const BASE = process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta";
 const LARGO_MAXIMO = 500;
@@ -103,6 +103,7 @@ export async function POST(req: Request) {
           { role: "user", parts: [{ text: usuario }] },
         ];
 
+        let seRindio = false;
         for (const m of MODELOS) {
           // El reloj corre hasta la primera palabra; una vez que escribe, se lo deja terminar.
           const corte = new AbortController();
@@ -122,6 +123,7 @@ export async function POST(req: Request) {
 
             const lector = r.body.pipeThrough(new TextDecoderStream()).getReader();
             let resto = "";
+            let guardado = ""; // se retiene mientras pueda ser un "no sé"
             for (;;) {
               const { value, done } = await lector.read();
               resto += value ?? "";
@@ -132,16 +134,24 @@ export async function POST(req: Request) {
                 const partes = JSON.parse(l.slice(5))?.candidates?.[0]?.content?.parts ?? [];
                 const v = partes.filter((p: { thought?: boolean }) => !p.thought).map((p: { text?: string }) => p.text ?? "").join("");
                 if (!v) continue;
-                if (!escrito) {
-                  clearTimeout(reloj);
-                  escrito = true;
-                  enviar({ t: "modo", v: "modelo" });
+                clearTimeout(reloj);
+                if (escrito) {
+                  enviar({ t: "texto", v });
+                  continue;
                 }
-                enviar({ t: "texto", v });
+                guardado += v;
+                if (NO_SE.startsWith(guardado.trim().slice(0, NO_SE.length))) continue;
+                escrito = true;
+                enviar({ t: "modo", v: "modelo" });
+                enviar({ t: "texto", v: guardado });
               }
               if (done) break;
             }
-            if (!escrito) throw new Error("no devolvió texto");
+            if (!escrito) {
+              if (guardado.trim() && seRindio) break; // dos modelos coinciden: no está
+              seRindio ||= Boolean(guardado.trim());
+              throw new Error(guardado.trim() ? "dijo que no sabe" : "no devolvió texto");
+            }
             return enviar({ t: "fuentes", v: fuentes, abiertas: false });
           } catch (e) {
             if (req.signal.aborted) return;
@@ -151,6 +161,11 @@ export async function POST(req: Request) {
           } finally {
             clearTimeout(reloj);
           }
+        }
+        if (seRindio) {
+          enviar({ t: "modo", v: "modelo" });
+          enviar({ t: "texto", v: NO_SE });
+          return;
         }
         sinModelo("error");
       } catch (e) {
