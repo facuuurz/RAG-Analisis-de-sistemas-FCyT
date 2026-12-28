@@ -41,7 +41,7 @@ export async function POST(req: Request) {
     return Response.json({ error: "Hiciste muchas preguntas seguidas. Esperá un minuto y volvé a probar." }, { status: 429 });
 
   const historial: Turno[] = (Array.isArray(cuerpo.historial) ? cuerpo.historial : [])
-    .filter((t: Turno) => typeof t?.pregunta === "string" && typeof t?.respuesta === "string")
+    .filter((t: Turno) => typeof t?.pregunta === "string" && typeof t?.respuesta === "string" && !t.respuesta.includes(NO_SE))
     .slice(-3)
     .map((t: Turno) => ({ pregunta: t.pregunta.slice(0, LARGO_MAXIMO), respuesta: t.respuesta.slice(0, 1500) }));
 
