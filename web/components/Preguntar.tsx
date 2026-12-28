@@ -12,6 +12,8 @@ export default function Preguntar({ onPreguntar, ocupado, grande, ejemplo, atajo
     if (ocupado) return;
     setV("");
     if (campo.current) campo.current.style.height = "";
+    // En el celular se baja el teclado para que se vea la respuesta.
+    if (matchMedia("(pointer: coarse)").matches) campo.current?.blur();
     onPreguntar(p);
   };
   return (
@@ -29,6 +31,7 @@ export default function Preguntar({ onPreguntar, ocupado, grande, ejemplo, atajo
         value={v}
         data-atajo={atajo || undefined}
         aria-label="Tu pregunta"
+        autoComplete="off"
         placeholder={ejemplo}
         enterKeyHint="send"
         onChange={(e) => {

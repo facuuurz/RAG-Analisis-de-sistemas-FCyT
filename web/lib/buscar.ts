@@ -2,10 +2,10 @@ import indice from "./generado/indice.json";
 import { normalizar, materiasEn, porCodigo } from "./plan";
 
 export type Fragmento = { d: string; p: number; t: string };
-export type Fuente = { n: number; doc: string; titulo: string; norma: string; pagina: number; texto: string };
+export type Fuente = { n: number; doc: string; titulo: string; norma: string; pagina: number; texto: string; url?: string };
 
 const VACIAS = new Set(
-  "a al algo como con cual cuales cuando cuanto cuanta cuantos cuantas de del desde donde el ella en entre era es esa ese eso esta estan este esto fue ha hace hacer hay la las le les lo los me mi mis muy no nos o para pero por porque puede puedo que quien se ser si sin sobre son su sus tambien te tener tengo tiene tienen tu un una uno unas unos y ya yo necesito hacen dan sirve paso pasa quiero saber decime contame carrera facultad materia materias".split(" "),
+  "a al algo como con cual cuales cuando cuanto cuanta cuantos cuantas de del desde donde el ella en entre era es esa ese eso esta estan este esto fue ha hace hacer hay la las le les lo los me mi mis muy no nos o para pero por porque puede puedo que quien se ser si sin sobre son su sus tambien te tener tengo tiene tienen tu un una uno unas unos y ya yo necesito hacen dan sirve paso pasa quiero saber decime contame gracias hola buenas dias tardes cuentame sabes podes carrera facultad materia materias".split(" "),
 );
 
 // Palabras que usan los estudiantes y cómo las escriben las resoluciones.
@@ -14,6 +14,15 @@ const EQUIVALE: Record<string, string> = {
   notas: "calificacion escala",
   aprobar: "aprobacion calificacion aprobado",
   apruebo: "aprobacion escala sobresaliente",
+  aprueba: "aprobacion escala calificacion cuantitativa sobresaliente concepto",
+  aprueban: "aprobacion escala calificacion cuantitativa sobresaliente concepto",
+  falta: "asistencia requerimientos planificacion catedra",
+  faltas: "asistencia requerimientos planificacion catedra",
+  faltar: "asistencia requerimientos planificacion catedra",
+  veces: "instancias examinadoras consecutivas regularidad",
+  rindo: "examenes finales mesas",
+  decano: "intervencion esp abog",
+  dar: "",
   promocionar: "promocional promocion coloquio",
   promociono: "promocional promocion coloquio",
   regularidad: "regular condicion instancias examinadoras",
@@ -82,6 +91,8 @@ const df = new Map<string, number>();
 for (const d of docs) for (const w of d.tf.keys()) df.set(w, (df.get(w) ?? 0) + 1);
 const idf = (w: string) => Math.log(1 + (docs.length - (df.get(w) ?? 0) + 0.5) / ((df.get(w) ?? 0) + 0.5));
 
+const PISO = 3.2;
+
 /** BM25 con raíces en español, sinónimos de pasillo y un empujón si nombra la materia. */
 export function buscar(pregunta: string, k = 8): Fuente[] {
   const pesos = new Map<string, number>();
@@ -107,6 +118,9 @@ export function buscar(pregunta: string, k = 8): Fuente[] {
     })
     .filter((x) => x.s > 0)
     .sort((a, b) => b.s - a.s);
+
+  // Una sola palabra común que coincide de casualidad no es una respuesta.
+  if ((puntuados[0]?.s ?? 0) < PISO) return [];
 
   // Las dos resoluciones ministeriales repiten párrafos: no gastar lugar en copias.
   const elegidos: typeof puntuados = [];

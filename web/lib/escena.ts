@@ -13,6 +13,8 @@ export type Foco = { sel: number | null; arriba: Set<number>; abajo: Set<number>
 export type Vista = "inicio" | "mapa";
 
 const N = MATERIAS.length;
+const LEGIBLE = 6.6; // píxeles por unidad para que los nombres no se encimen
+const COLUMNAS = [-52, -27, -1, 25, 48];
 const PUESTO = new Map(MATERIAS.map((m, i) => [m.codigo, i]));
 const RADIO = MATERIAS.map((m) => (m.codigo === 533 ? 1.35 : 0.78) + (m.horas / 160) * 0.62);
 
@@ -26,6 +28,8 @@ async function cargarPiedra(lado: 2048 | 4096) {
   // createImageBitmap descomprime fuera del hilo principal.
   const t = new THREE.Texture(await createImageBitmap(await r.blob()));
   t.flipY = false;
+  // Más allá del borde la piedra sigue en espejo, para pantallas muy altas.
+  t.wrapT = THREE.MirroredRepeatWrapping;
   t.generateMipmaps = true;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.needsUpdate = true;
@@ -130,13 +134,13 @@ export class Mapa {
       vertexShader: /* glsl */ `varying vec2 vUv2; void main(){ vec4 p=modelMatrix*vec4(position,1.); vUv2=(p.xz-vec2(${X0}.,${Z0}.))/vec2(${ANCHO}.,${ALTO}.); gl_Position=projectionMatrix*viewMatrix*p; }`,
       fragmentShader: /* glsl */ `varying vec2 vUv2; uniform sampler2D uB; uniform float uPen;
         void main(){
-          vec3 c=texture2D(uB,clamp(vUv2,.001,.999)).rgb;
+          vec3 c=texture2D(uB,vec2(clamp(vUv2.x,.001,.999),vUv2.y)).rgb;
           c=mix(c,mix(vec3(dot(c,vec3(.3,.5,.2))),c,.7)*vec3(.40,.44,.48),uPen);
           vec2 q=abs(vUv2-.5)*2.;
-          gl_FragColor=vec4(mix(c,vec3(.0,.10,.185),max(smoothstep(.86,1.,q.x),smoothstep(.84,1.,q.y))),1.);
+          gl_FragColor=vec4(mix(c,vec3(.0,.10,.185),max(smoothstep(.86,1.,q.x),smoothstep(1.5,1.9,q.y))),1.);
         }`,
     });
-    const plano = new THREE.PlaneGeometry(ANCHO * 1.9, ALTO * 2.6);
+    const plano = new THREE.PlaneGeometry(ANCHO * 1.9, ALTO * 3);
     plano.rotateX(-Math.PI / 2);
     const malla = new THREE.Mesh(plano, this.tierra);
     malla.position.set((X0 + X1) / 2, 0, (Z0 + Z1) / 2);
@@ -327,6 +331,15 @@ export class Mapa {
     this.despertar();
   }
 
+  /** Lleva el mapa a un año de la carrera: en el celular no entran los cinco. */
+  irA(anio: number) {
+    const c = COLUMNAS[anio - 1];
+    const e = this.encuadre(anio === 5 ? c - 14 : c - 17, anio === 5 ? c + 26 : c + 17, -36, 34);
+    this.libre = true;
+    Object.assign(this.meta, { x: e.x, z: e.z, d: THREE.MathUtils.clamp(e.d, 74, this.distanciaLegible()) });
+    this.despertar();
+  }
+
   private distanciaMaxima() {
     return Math.max(this.encuadre(-68, 84, -31, 34).d * 1.15, 120);
   }
@@ -344,6 +357,10 @@ export class Mapa {
       vieja.dispose();
       this.despertar();
     } catch {}
+  }
+
+  private distanciaLegible() {
+    return this.h / (LEGIBLE * 2 * Math.tan(((this.camara.fov / 2) * Math.PI) / 180));
   }
 
   private encuadre(x0: number, x1: number, z0: number, z1: number) {
@@ -376,12 +393,19 @@ export class Mapa {
       const xs = cerca.map((c) => c.x), ys = cerca.map((c) => c.y);
       caja = [Math.min(...xs) - 11, Math.max(...xs) + 11, Math.min(...ys) - 7, Math.max(...ys) + 9];
     } else if (angosto) {
-      caja = [-68, -8, -30, 34];
-    } else caja = [-68, 82, -32, 34];
+      caja = [-68, -8, -36, 34];
+    } else caja = [-68, 82, -36, 34];
     const e = this.encuadre(...caja);
     m.x = e.x;
     m.z = e.z;
     m.d = Math.max(e.d, 74);
+    // Si no entra todo con nombres legibles, se muestra una parte y se recorre arrastrando.
+    const legible = this.distanciaLegible();
+    if (!cerca.length && this.w >= 760 && m.d > legible) {
+      m.d = legible;
+      m.x = -70 + (this.w - this.margen.derecha) / 2 / LEGIBLE;
+      m.z = Math.min(1, -38 + (this.h - this.margen.abajo - this.margen.arriba) / 2 / LEGIBLE);
+    }
   }
 
   private asentar() {
@@ -410,11 +434,17 @@ export class Mapa {
       this.limpiar.push(() => t.removeEventListener(n, f as EventListener, o));
     };
     const dedos = new Map<number, { x: number; y: number }>();
+    let vx = 0, vz = 0, cuando = 0;
     const escala = () => (2 * Math.tan(((this.camara.fov / 2) * Math.PI) / 180) * this.meta.d) / this.h;
+    const correr = (x: number, z: number) => {
+      this.meta.x = THREE.MathUtils.clamp(this.meta.x + x, -70, 85);
+      this.meta.z = THREE.MathUtils.clamp(this.meta.z + z, -36, 38);
+    };
     oir("pointerdown", (e: PointerEvent) => {
       if (this.vista !== "mapa") return;
       dedos.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.arrastrando = true;
+      vx = vz = 0;
       el.setPointerCapture(e.pointerId);
     });
     oir("pointermove", (e: PointerEvent) => {
@@ -427,8 +457,11 @@ export class Mapa {
       }
       const k = escala() / (otros.length ? 2 : 1);
       this.libre = true;
-      this.meta.x = THREE.MathUtils.clamp(this.meta.x - (e.clientX - p.x) * k, -70, 85);
-      this.meta.z = THREE.MathUtils.clamp(this.meta.z - ((e.clientY - p.y) * k) / Math.cos(this.meta.pitch), -36, 38);
+      const mx = -(e.clientX - p.x) * k, mz = (-(e.clientY - p.y) * k) / Math.cos(this.meta.pitch);
+      vx = suave(vx, mx, 0.4);
+      vz = suave(vz, mz, 0.4);
+      cuando = e.timeStamp;
+      correr(mx, mz);
       this.rig.x = suave(this.rig.x, this.meta.x, 0.6);
       this.rig.z = suave(this.rig.z, this.meta.z, 0.6);
       this.despertar();
@@ -438,6 +471,9 @@ export class Mapa {
     const soltar = (e: PointerEvent) => {
       dedos.delete(e.pointerId);
       this.arrastrando = dedos.size > 0;
+      // Si se soltó con envión, el mapa sigue un poco.
+      if (!dedos.size && !this.fijo && e.timeStamp - cuando < 60) correr(vx * 7, vz * 7);
+      vx = vz = 0;
       this.despertar();
     };
     oir("pointerup", soltar);
@@ -561,7 +597,7 @@ export class Mapa {
       const m = porCodigo.get(codigo);
       // Los carteles de año se identifican del 1 al 5.
       if (m) this.v.set(m.x, 0.4, m.y).project(this.camara);
-      else this.v.set([-52, -27, -1, 25, 48][codigo - 1], 0, -33.5).project(this.camara);
+      else this.v.set(COLUMNAS[codigo - 1], 0, -33.5).project(this.camara);
       const vivo = m ? this.estaVivo(codigo) : !this.vivos.size;
       el.style.transform = `translate3d(${(((this.v.x + 1) / 2) * this.w).toFixed(1)}px,${(((1 - this.v.y) / 2) * this.h).toFixed(1)}px,0)`;
       el.style.opacity = this.w < 760 && pxPorU < 5.9 && !this.vivos.size ? "0" : vivo ? "1" : pxPorU > 11 ? "0.45" : "0";

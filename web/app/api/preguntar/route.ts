@@ -1,6 +1,6 @@
-import { buscar } from "@/lib/buscar";
-import { armarPrompt, responderConElPlan } from "@/lib/consulta";
-import { materiasEn } from "@/lib/plan";
+import { buscar, type Fuente } from "@/lib/buscar";
+import { armarPrompt, NOTICIA_PLAN, preguntaPorPlanNuevo, responderConElPlan, RESPUESTA_PLAN, saludo } from "@/lib/consulta";
+import { MATERIAS, materiasEn, type Avance } from "@/lib/plan";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -48,8 +48,17 @@ export async function POST(req: Request) {
     /^[¿\s]*(y|pero|entonces|eso|esa|ese)\s|\b(esa|esta|dicha) materia\b|[aei]r(la|lo|las|los)\b/i.test(pregunta);
   const consulta = seguida ? `${anterior} ${pregunta}` : pregunta;
 
+  const avance: Avance = {};
+  for (const { codigo } of MATERIAS) {
+    const e = cuerpo.avance?.[codigo];
+    if (e === "regular" || e === "aprobada") avance[codigo] = e;
+  }
+
   const clave = process.env.GOOGLE_API_KEY;
-  const fuentes = buscar(consulta, 8);
+  const charla = saludo(pregunta);
+  const porPlan = preguntaPorPlanNuevo(consulta);
+  const halladas = charla ? [] : buscar(consulta, porPlan ? 7 : 8);
+  const fuentes: Fuente[] = porPlan ? [{ ...NOTICIA_PLAN, n: 1 }, ...halladas.map((f) => ({ ...f, n: f.n + 1 }))] : halladas;
   const enc = new TextEncoder();
 
   const salida = new ReadableStream({
@@ -57,21 +66,32 @@ export async function POST(req: Request) {
       const enviar = (o: unknown) => control.enqueue(enc.encode(JSON.stringify(o) + "\n"));
 
       const sinModelo = (motivo: "sin-clave" | "error") => {
-        const delPlan = responderConElPlan(consulta);
+        const delPlan = porPlan ? RESPUESTA_PLAN : responderConElPlan(consulta, avance);
+        // Lo calculado con el plan se respalda con el plan, no con un artículo parecido del reglamento.
+        let mostrar = fuentes;
+        if (delPlan && !porPlan && !materiasEn(consulta).length) {
+          const tema = /cursar|rendir/i.test(consulta) ? "régimen de correlatividades para cursar tener regularizada para rendir tener aprobada" : `carga horaria total de la carrera ${consulta}`;
+          mostrar = buscar(tema, 12).filter((f) => f.doc.startsWith("plan-2010")).slice(0, 2).map((f, i) => ({ ...f, n: i + 1 }));
+        }
         enviar({ t: "modo", v: "documentos", motivo });
         if (delPlan) enviar({ t: "texto", v: delPlan });
-        else if (!fuentes.length) enviar({ t: "texto", v: "No encontré nada sobre eso en las resoluciones." });
-        enviar({ t: "fuentes", v: fuentes.slice(0, 3), abiertas: !delPlan });
+        else if (!mostrar.length) enviar({ t: "texto", v: "No encontré nada sobre eso en las resoluciones. Probá con otras palabras o nombrá la materia. Si es un trámite, te pueden ayudar en Alumnado: fcyt_alumnado@uader.edu.ar." });
+        enviar({ t: "fuentes", v: mostrar.slice(0, porPlan ? 1 : 3), abiertas: !delPlan });
       };
 
       try {
+        if (charla) {
+          enviar({ t: "modo", v: "charla" });
+          enviar({ t: "texto", v: charla.texto });
+          return;
+        }
         if (!clave) return sinModelo("sin-clave");
 
-        const { sistema, usuario } = armarPrompt(consulta, fuentes);
+        const { sistema, usuario } = armarPrompt(consulta, fuentes, avance);
         const r = await fetch(`${BASE}/models/${MODELO}:streamGenerateContent?alt=sse`, {
           method: "POST",
           headers: { "content-type": "application/json", "x-goog-api-key": clave },
-          signal: req.signal,
+          signal: AbortSignal.any([req.signal, AbortSignal.timeout(45_000)]),
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: sistema }] },
             contents: [

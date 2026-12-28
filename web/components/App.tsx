@@ -7,27 +7,42 @@ import contenidos from "@/lib/generado/contenidos.json";
 import Preguntar from "./Preguntar";
 import Texto from "./Texto";
 
-type Fuente = { n: number; doc: string; titulo: string; norma: string; pagina: number; texto: string };
+type Fuente = { n: number; doc: string; titulo: string; norma: string; pagina: number; texto: string; url?: string };
 type Turno = {
   id: number;
   pregunta: string;
   respuesta: string;
   fuentes: Fuente[];
   abiertas: boolean;
-  modo?: "modelo" | "documentos";
+  modo?: "modelo" | "documentos" | "charla";
   motivo?: "sin-clave" | "error";
   estado: "buscando" | "escribiendo" | "listo" | "error";
 };
 type PanelId = "chat" | "materia" | "avance" | "documentos";
 
+type Lugar = { vista: "inicio" | "mapa"; panel: PanelId | null; sel: number | null };
+
 const EJEMPLOS = [
   "¿Qué necesito para cursar Inteligencia Artificial?",
   "¿Cuánto dura la regularidad de una materia?",
   "¿Cuándo son las mesas de examen?",
-  "¿Cómo pido una equivalencia?",
+  "¿Qué puedo cursar si aprobé primer año?",
+  "¿A quién le toca el plan nuevo?",
 ];
 const ANIOS = ["Primer año", "Segundo año", "Tercer año", "Cuarto año", "Quinto año"];
 const GUARDADO = "delta.avance";
+const CHARLA = "delta.charla";
+const aHash = (l: Lugar) =>
+  l.vista === "inicio" ? "" : l.panel === "materia" ? `#materia-${l.sel}` : l.panel === "chat" ? "#respuestas" : l.panel ? `#${l.panel}` : "#mapa";
+const deHash = (h: string): Lugar => {
+  const m = /^#materia-(\d{3})$/.exec(h);
+  if (m && porCodigo.has(Number(m[1]))) return { vista: "mapa", panel: "materia", sel: Number(m[1]) };
+  if (h === "#mapa") return { vista: "mapa", panel: null, sel: null };
+  if (h === "#respuestas") return { vista: "mapa", panel: "chat", sel: null };
+  if (h === "#avance" || h === "#documentos") return { vista: "mapa", panel: h.slice(1) as PanelId, sel: null };
+  return { vista: "inicio", panel: null, sel: null };
+};
+const angosta = () => innerWidth < 760;
 const numero = (n: number) => n.toLocaleString("es-AR");
 const CORTOS: Record<number, string> = { 212: "Ecuaciones Diferenciales y Cálculo Multiv.", 533: "Tesina de Grado" };
 
@@ -36,11 +51,12 @@ export default function App() {
   const escena = useRef<Escena | null>(null);
   const [lista, setLista] = useState(false);
   const [sinMapa, setSinMapa] = useState(false);
-  const [vista, setVista] = useState<"inicio" | "mapa">("inicio");
-  const [panel, setPanel] = useState<PanelId | null>(null);
-  const [sel, setSel] = useState<number | null>(null);
+  const [{ vista, panel, sel }, setLugar] = useState<Lugar>({ vista: "inicio", panel: null, sel: null });
+  const [alta, setAlta] = useState(false); // en el celular, el panel a pantalla casi completa
   const [turnos, setTurnos] = useState<Turno[]>([]);
   const [avance, setAvance] = useState<Avance>({});
+  const avanceRef = useRef<Avance>({});
+  avanceRef.current = avance;
   const corte = useRef<AbortController | null>(null);
   const cuerpo = useRef<HTMLDivElement>(null);
   const titulo = useRef<HTMLHeadingElement>(null);
@@ -119,38 +135,69 @@ export default function App() {
   useEffect(() => escena.current?.setAvance(avance, new Set(conAvance ? disponibles.map((m) => m.codigo) : [])), [avance, disponibles, conAvance, lista]);
   useEffect(() => {
     const medir = () => {
-      const angosto = innerWidth < 760;
+      const angosto = angosta();
       const abierto = panel !== null;
       escena.current?.setMargen(
         abierto && !angosto ? Math.min(500, innerWidth * 0.44) : 0,
-        abierto && angosto ? innerHeight * 0.6 : vista === "mapa" ? (angosto ? 150 : panel === "chat" ? 100 : abierto || innerWidth < 1180 ? 145 : 100) : 0,
-        vista === "mapa" ? (angosto ? 96 : 64) : 0,
+        abierto && angosto ? innerHeight * (alta ? 0.85 : 0.6) : vista === "mapa" ? (angosto ? (innerHeight > 700 ? 158 : 122) : panel === "chat" ? 100 : abierto || innerWidth < 1180 ? 145 : 100) : 0,
+        vista === "mapa" ? (angosto || (abierto && innerWidth < 1100) ? 104 : 64) : 0,
       );
     };
     medir();
     addEventListener("resize", medir);
     return () => removeEventListener("resize", medir);
-  }, [panel, vista, lista]);
+  }, [panel, vista, lista, alta]);
 
   // ── Moverse ──
-  const abrir = useCallback((p: PanelId | null) => {
-    setVista("mapa");
-    setPanel(p);
+  // Cada pantalla tiene su dirección: el botón atrás funciona y se puede compartir una materia.
+  const lugar = useRef<Lugar>({ vista: "inicio", panel: null, sel: null });
+  const ir = useCallback((n: Lugar) => {
+    const a = lugar.current;
+    if (a.vista === n.vista && a.panel === n.panel && a.sel === n.sel) return;
+    const url = location.pathname + location.search + aHash(n);
+    // Pasar de un panel a otro, o cerrarlo, no suma pasos al historial.
+    if (a.panel && n.vista === "mapa" && !(a.panel === "chat" && n.panel === "materia") && !(a.panel === "materia" && n.panel === "materia")) history.replaceState(null, "", url);
+    else history.pushState(null, "", url);
+    lugar.current = n;
+    setLugar(n);
+    if (!n.panel) setAlta(false);
   }, []);
-  const verMateria = useCallback((c: number) => {
-    setSel(c);
-    setVista("mapa");
-    setPanel("materia");
+  const abrir = useCallback((p: PanelId | null) => ir({ vista: "mapa", panel: p, sel: null }), [ir]);
+  const verMateria = useCallback((c: number) => ir({ vista: "mapa", panel: "materia", sel: c }), [ir]);
+  const cerrar = useCallback(() => ir({ vista: "mapa", panel: null, sel: null }), [ir]);
+  const inicio = () => ir({ vista: "inicio", panel: null, sel: null });
+
+  useEffect(() => {
+    let guardados: Turno[] = [];
+    try {
+      guardados = JSON.parse(sessionStorage.getItem(CHARLA) ?? "[]");
+      if (Array.isArray(guardados) && guardados.length) setTurnos(guardados);
+    } catch {}
+    const leer = () => {
+      let n = deHash(location.hash);
+      if (n.panel === "chat" && !document.querySelector("[data-charla]") && !guardados.length) n = { vista: "mapa", panel: null, sel: null };
+      lugar.current = n;
+      setLugar(n);
+      if (!n.panel) setAlta(false);
+    };
+    leer();
+    addEventListener("popstate", leer);
+    return () => removeEventListener("popstate", leer);
   }, []);
-  const inicio = () => {
-    setPanel(null);
-    setVista("inicio");
-  };
+
+  useEffect(() => {
+    if (turnos.some((t) => t.estado === "buscando" || t.estado === "escribiendo")) return;
+    try {
+      sessionStorage.setItem(CHARLA, JSON.stringify(turnos.slice(-12)));
+    } catch {}
+  }, [turnos]);
 
   useEffect(() => {
     const t = (e: KeyboardEvent) => {
       const escribiendo = (e.target as HTMLElement)?.closest?.("input, textarea");
-      if (e.key === "Escape") setPanel(null);
+      if (e.key === "Escape") {
+        if (lugar.current.panel) cerrar();
+      }
       else if (e.key === "/" && !escribiendo && !e.ctrlKey && !e.metaKey) {
         const c = [...document.querySelectorAll<HTMLElement>("[data-atajo]")].find((x) => x.offsetParent);
         if (c) {
@@ -161,7 +208,7 @@ export default function App() {
     };
     addEventListener("keydown", t);
     return () => removeEventListener("keydown", t);
-  }, []);
+  }, [cerrar]);
 
   useEffect(() => {
     if (!panel) return;
@@ -185,13 +232,12 @@ export default function App() {
         { id, pregunta, respuesta: "", fuentes: [], abiertas: false, estado: "buscando" },
       ]);
       seguir.current = true;
-      setVista("mapa");
-      setPanel("chat");
+      abrir("chat");
       try {
         const r = await fetch("/api/preguntar", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ pregunta, historial }),
+          body: JSON.stringify({ pregunta, historial, avance: avanceRef.current }),
           signal: ac.signal,
         });
         if (!r.ok || !r.body) {
@@ -220,13 +266,13 @@ export default function App() {
         if (!ac.signal.aborted) tocar(() => ({ estado: "error", respuesta: "Se cortó la conexión. Revisá internet y volvé a preguntar." }));
       }
     },
-    [turnos],
+    [turnos, abrir],
   );
 
   useEffect(() => {
     if (panel !== "chat" || !seguir.current) return;
     const c = cuerpo.current;
-    const t = c?.querySelector<HTMLElement>(".turno:last-of-type");
+    const t = c?.querySelector<HTMLElement>(".turno:nth-last-of-type(1)");
     if (c && t) c.scrollTo({ top: Math.min(t.offsetTop - 12, c.scrollHeight), behavior: "smooth" });
   }, [turnos.length, panel]);
 
@@ -234,7 +280,7 @@ export default function App() {
   const nombrePanel = panel === "materia" ? "materia" : panel;
 
   return (
-    <div className={`app ${vista} ${panel ? "con-panel" : ""} ${sinMapa ? "plano" : ""}`}>
+    <div className={`app ${vista} ${panel ? "con-panel" : ""} ${alta ? "alta" : ""} ${turnos.length ? "con-charla" : ""} ${sinMapa ? "plano" : ""}`}>
       <canvas ref={lienzo} className={lista ? "lienzo lista" : "lienzo"} aria-hidden="true" />
 
       <div className="etiquetas" role="group" inert={vista !== "mapa"} aria-label="Materias en el mapa">
@@ -268,6 +314,11 @@ export default function App() {
           <button type="button" aria-pressed={panel === "documentos"} onClick={() => abrir("documentos")}>
             Documentos
           </button>
+          {turnos.length > 0 && (
+            <button type="button" data-charla aria-pressed={panel === "chat"} onClick={() => abrir("chat")}>
+              Respuestas
+            </button>
+          )}
         </nav>
       </header>
 
@@ -296,14 +347,14 @@ export default function App() {
       </main>
 
       {vista === "mapa" && (
-        <div className="pie" inert={panel !== null && typeof innerWidth === "number" && innerWidth < 760}>
+        <div className="pie" inert={panel !== null && angosta()}>
           {sinMapa && <p className="sin-mapa">Este navegador no puede dibujar el mapa en 3D. En Mi avance tenés las mismas materias en lista.</p>}
           <div className="referencias">
             <ul>
               {(Object.keys(AREAS) as Area[]).map((a) => (
                 <li key={a}>
                   <i style={{ background: AREAS[a].color }} />
-                  {AREAS[a].nombre}
+                  <span>{AREAS[a].nombre.startsWith("Ciencias ") ? <><b>Ciencias </b>{AREAS[a].nombre.slice(9)}</> : AREAS[a].nombre}</span>
                 </li>
               ))}
             </ul>
@@ -316,6 +367,13 @@ export default function App() {
               </button>
             </div>
           </div>
+          <div className="anios" role="group" aria-label="Ir a un año" hidden={sinMapa}>
+            {ANIOS.map((a, i) => (
+              <button key={a} type="button" aria-label={a} onClick={() => escena.current?.irA(i + 1)}>
+                {i + 1}.º
+              </button>
+            ))}
+          </div>
           {panel !== "chat" && (
             <Preguntar onPreguntar={preguntar} ocupado={ocupado} atajo ejemplo="Preguntá algo" />
           )}
@@ -327,7 +385,8 @@ export default function App() {
           <path className="limo" d="M41 0H22C6 60 30 110 20 170S2 270 14 340s20 90 8 160-18 110-4 180 20 80 8 150-16 110 0 170h15Z" />
           <path className="playa" d="M41 0H29C14 62 36 112 27 172S10 272 21 342s20 90 9 160-17 110-4 180 19 80 8 150-15 108 0 168h7Z" />
         </svg>
-        <button type="button" className="cerrar" onClick={() => setPanel(null)} aria-label="Cerrar">
+        <Asa alta={alta} onAlta={setAlta} onCerrar={cerrar} />
+        <button type="button" className="cerrar" onClick={cerrar} aria-label="Cerrar">
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <path d="m4 4 12 12M16 4 4 16" />
           </svg>
@@ -345,6 +404,18 @@ export default function App() {
               {turnos.map((t) => (
                 <Respuesta key={t.id} turno={t} onMateria={verMateria} onOtraVez={() => preguntar(t.pregunta)} />
               ))}
+              {!ocupado && (
+                <button
+                  type="button"
+                  className="texto-boton borrar"
+                  onClick={() => {
+                    setTurnos([]);
+                    cerrar();
+                  }}
+                >
+                  Borrar las respuestas
+                </button>
+              )}
             </div>
           )}
 
@@ -379,6 +450,7 @@ export default function App() {
               ) : (
                 <p>Marcá lo que ya regularizaste o aprobaste y el mapa te muestra qué materias tenés habilitadas.</p>
               )}
+              {conAvance && <p className="nota">En el mapa, el aro completo es aprobada, el medio aro es regularizada y el aro que late es una materia que ya podés cursar.</p>}
               {ANIOS.map((a, i) => {
                 const del = MATERIAS.filter((m) => m.anio === i + 1);
                 const todas = del.every((m) => avance[m.codigo] === "aprobada");
@@ -498,7 +570,9 @@ function Respuesta({ turno: t, onMateria, onOtraVez }: { turno: Turno; onMateria
                 ? "El redactor con IA no está disponible en este momento, así que te muestro lo que dicen los documentos."
                 : t.abiertas
                   ? "Esto es lo que dicen los documentos, textual."
-                  : "Respuesta armada con los datos del plan de estudios."}
+                  : t.fuentes[0]?.url
+                    ? "Resumen de lo que publicó la facultad."
+                    : "Respuesta armada con los datos del plan de estudios."}
             </p>
           )}
           {visibles.length > 0 && (
@@ -512,14 +586,15 @@ function Respuesta({ turno: t, onMateria, onOtraVez }: { turno: Turno; onMateria
                       <button type="button" className="fuente" aria-expanded={ver} disabled={t.abiertas} onClick={() => setAbierta(ver ? null : f.n)}>
                         {t.modo === "modelo" && <span className="cita">{f.n}</span>}
                         <span>
-                          {f.titulo}, página {f.pagina}
+                          {f.titulo}
+                          {f.pagina ? `, página ${f.pagina}` : ""}
                         </span>
                       </button>
                       {ver && (
                         <div className="fragmento">
                           <p>{acomodar(f.texto)}</p>
-                          <a href={`/documentos/${f.doc}.pdf#page=${f.pagina}`} target="_blank" rel="noreferrer">
-                            Abrir el PDF en la página {f.pagina}
+                          <a href={f.url ?? `/documentos/${f.doc}.pdf#page=${f.pagina}`} target="_blank" rel="noreferrer">
+                            {f.url ? "Abrir la noticia" : `Abrir el PDF en la página ${f.pagina}`}
                           </a>
                         </div>
                       )}
@@ -552,6 +627,61 @@ function Progreso({ avance }: { avance: Avance }) {
         {numero(horas)} de {numero(HORAS_TOTALES)} horas, {cuantas} de {MATERIAS.length} materias aprobadas
       </p>
     </div>
+  );
+}
+
+/** Qué falta para dar el próximo paso con esta materia, según lo marcado en Mi avance. */
+function Falta({ m, avance }: { m: Materia; avance: Avance }) {
+  if (!m.cursar.length || avance[m.codigo] === "aprobada" || !MATERIAS.some((x) => avance[x.codigo])) return null;
+  const nombres = (cs: number[]) => (cs.length > 4 ? `${cs.length} materias` : new Intl.ListFormat("es").format(cs.map((c) => porCodigo.get(c)!.nombre)));
+  if (avance[m.codigo] === "regular") {
+    const f = m.rendir.filter((c) => avance[c] !== "aprobada");
+    return f.length ? <p className="falta">Para rendirla te falta aprobar {nombres(f)}.</p> : <p className="habilitada">Ya podés rendirla.</p>;
+  }
+  const f = m.cursar.filter((c) => !avance[c]);
+  return f.length ? <p className="falta">Para cursarla te falta regularizar {nombres(f)}.</p> : <p className="habilitada">Ya tenés todo para cursarla.</p>;
+}
+
+/** Manija del panel en el celular: se toca o se arrastra para agrandar, achicar o cerrar. */
+function Asa({ alta, onAlta, onCerrar }: { alta: boolean; onAlta: (a: boolean) => void; onCerrar: () => void }) {
+  const y0 = useRef<number | null>(null);
+  const movio = useRef(false);
+  const panel = (e: React.PointerEvent) => (e.currentTarget as HTMLElement).closest<HTMLElement>(".panel")!;
+  const soltar = (e: React.PointerEvent) => {
+    if (y0.current === null) return;
+    const d = e.clientY - y0.current;
+    y0.current = null;
+    const p = panel(e);
+    p.style.transition = p.style.transform = "";
+    if (Math.abs(d) < 24) return;
+    if (d < 0) onAlta(true);
+    else if (alta && d < innerHeight * 0.45) onAlta(false);
+    else onCerrar();
+  };
+  return (
+    <button
+      type="button"
+      className="asa"
+      aria-label={alta ? "Achicar el panel" : "Agrandar el panel"}
+      onPointerDown={(e) => {
+        y0.current = e.clientY;
+        movio.current = false;
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        if (y0.current === null) return;
+        const d = e.clientY - y0.current;
+        if (Math.abs(d) > 5) movio.current = true;
+        const p = panel(e);
+        p.style.transition = "none";
+        p.style.transform = `translateY(${Math.max(d, alta ? 0 : -innerHeight * 0.25)}px)`;
+      }}
+      onPointerUp={soltar}
+      onPointerCancel={soltar}
+      onClick={() => {
+        if (!movio.current) onAlta(!alta);
+      }}
+    />
   );
 }
 
@@ -608,7 +738,7 @@ function Ficha({ m, avance, tituloRef, marcar, onMateria, onPreguntar }: FichaPr
           </button>
         ))}
       </div>
-      {!estado && m.cursar.length > 0 && puedeCursar(m, avance) && <p className="habilitada">Ya tenés todo para cursarla.</p>}
+      <Falta m={m} avance={avance} />
 
       <h3>Para cursarla, regularizá</h3>
       {m.cursar.length ? <Lista materias={lista(m.cursar)} avance={avance} onMateria={onMateria} /> : <p>No tiene correlativas.</p>}

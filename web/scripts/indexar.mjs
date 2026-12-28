@@ -56,6 +56,7 @@ const RUIDO = [
   /^Digitally signed by/i,
   /^\d{1,2}$/,
   /^[.\s]+$/,
+  /\.{8,}/, // renglones de índice y líneas para completar
 ];
 
 function partir(texto) {
@@ -126,7 +127,7 @@ for (const archivo of archivos) {
       const pos = completo.indexOf(t, Math.max(0, cursor - SOLAPE - 5));
       cursor = pos >= 0 ? pos + t.length : cursor + t.length;
       const limpio = t.trim();
-      if (limpio.length < 60 || (limpio.match(/\.{6,}/g)?.length ?? 0) > 3) continue;
+      if (limpio.length < 60 || (limpio.match(/\.{6,}/g)?.join("").length ?? 0) > limpio.length * 0.15) continue;
       const inicio = pos >= 0 ? pos : cursor - t.length;
       fragmentos.push({ d: doc.id, p: paginaDe(inicio + Math.min(40, t.length / 2)), t: limpio });
     }
